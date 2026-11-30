@@ -381,9 +381,17 @@ func removeRecovery(path string) {
 }
 
 type recoveryFile struct {
-	file *os.File
-	mu   sync.Mutex
-	gen  atomic.Uint64
+	file     *os.File
+	modified time.Time
+	mu       sync.Mutex
+	gen      atomic.Uint64
+}
+
+func (r *recoveryFile) snapshotPath() string {
+	if r == nil || r.file == nil {
+		return ""
+	}
+	return r.file.Name() + projectExt
 }
 
 func (r *recoveryFile) writeSnapshot(target string, doc projectDocument, gen uint64) error {
@@ -392,7 +400,13 @@ func (r *recoveryFile) writeSnapshot(target string, doc projectDocument, gen uin
 	if r.file == nil || r.gen.Load() != gen {
 		return nil
 	}
-	return writeProject(target, doc)
+	if err := writeProject(target, doc); err != nil {
+		return err
+	}
+	if info, err := os.Stat(target); err == nil {
+		r.modified = info.ModTime()
+	}
+	return nil
 }
 
 func (r *recoveryFile) clear() {
@@ -404,7 +418,7 @@ func (r *recoveryFile) clear() {
 	}
 }
 
-func openRecovery() (*recoveryFile, *recoveryFile, error) {
+func openRecovery() (*recoveryFile, []*recoveryFile, error) {
 	config, err := os.UserConfigDir()
 	if err != nil {
 		return nil, nil, err
@@ -412,7 +426,7 @@ func openRecovery() (*recoveryFile, *recoveryFile, error) {
 	return openRecoveryAt(filepath.Join(config, "SilenceCut", "Recovery"))
 }
 
-func openRecoveryAt(dir string) (*recoveryFile, *recoveryFile, error) {
+func openRecoveryAt(dir string) (*recoveryFile, []*recoveryFile, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, nil, err
 	}
@@ -450,7 +464,7 @@ func openRecoveryAt(dir string) (*recoveryFile, *recoveryFile, error) {
 	slices.SortFunc(snapshots, func(a, b candidate) int {
 		return b.info.ModTime().Compare(a.info.ModTime())
 	})
-	var previous *recoveryFile
+	var previous []*recoveryFile
 	for _, snapshot := range snapshots {
 		f, err := os.OpenFile(strings.TrimSuffix(snapshot.path, projectExt), os.O_RDWR, 0600)
 		if err != nil {
@@ -460,12 +474,7 @@ func openRecoveryAt(dir string) (*recoveryFile, *recoveryFile, error) {
 			f.Close()
 			continue
 		}
-		current := &recoveryFile{file: f}
-		if previous == nil {
-			previous = current
-		} else {
-			current.close(true)
-		}
+		previous = append(previous, &recoveryFile{file: f, modified: snapshot.info.ModTime()})
 	}
 	f, err := os.CreateTemp(dir, "session-*")
 	if err == nil {
@@ -502,21 +511,64 @@ func (r *recoveryFile) close(discard bool) {
 	}
 }
 
-func (a *app) offerRecovery(previous *recoveryFile) {
-	doc, err := readProject(previous.file.Name() + projectExt)
-	if err != nil {
-		previous.close(true)
-		a.status = "恢复快照已损坏并已丢弃 · " + err.Error()
+func closeRecoveries(items []*recoveryFile, discard bool) {
+	for _, item := range items {
+		item.close(discard)
+	}
+}
+
+func (a *app) offerRecoveries(previous []*recoveryFile) {
+	a.offerRecoveryAt(previous, 0, 0)
+}
+
+func (a *app) offerRecoveryAt(previous []*recoveryFile, index, damaged int) {
+	for index < len(previous) {
+		candidate := previous[index]
+		doc, err := readProject(candidate.snapshotPath())
+		if err != nil {
+			candidate.close(false)
+			damaged++
+			a.status = "恢复快照已损坏并保留 · " + err.Error()
+			index++
+			continue
+		}
+		project := doc.Project
+		if project == "" {
+			project = "未命名项目"
+		}
+		detail := fmt.Sprintf("%s\n修改时间：%s\n项目路径：%s", filepath.Base(project),
+			candidate.modified.Local().Format("2006-01-02 15:04"), project)
+		if doc.optionsRepaired {
+			detail += "\n过滤设置草稿已恢复为默认值"
+		}
+		a.projectPrompt("恢复上次编辑？", detail, []string{"恢复", "丢弃", "稍后"}, func(choice int) {
+			rest := previous[index+1:]
+			switch choice {
+			case 0:
+				a.loadProject(doc, doc.Project, doc.BaseRevision, true)
+				keep := a.recovery == nil || a.writeRecovery() != nil
+				candidate.close(!keep)
+				closeRecoveries(rest, false)
+				if keep {
+					a.projectNotice = strings.TrimPrefix(a.projectNotice+" · 原恢复快照已保留", " · ")
+				}
+			case 1:
+				candidate.close(true)
+				a.offerRecoveryAt(rest, 0, damaged)
+			case 2:
+				candidate.close(false)
+				closeRecoveries(rest, false)
+				a.status = "恢复快照已保留，稍后再次启动时可以处理"
+			default:
+				candidate.close(false)
+				closeRecoveries(rest, false)
+			}
+		})
 		return
 	}
-	a.projectPrompt("恢复上次编辑？", "发现上次退出时留下的未保存项目。", []string{"恢复", "丢弃", "稍后"}, func(choice int) {
-		discard := choice == 1
-		if choice == 0 {
-			a.loadProject(doc, doc.Project, doc.BaseRevision, true)
-			discard = a.recovery != nil && a.writeRecovery() == nil
-		}
-		previous.close(discard)
-	})
+	if damaged > 0 {
+		a.status = fmt.Sprintf("%d 个恢复快照已损坏并保留", damaged)
+	}
 }
 
 func (a *app) projectPrompt(message, detail string, buttons []string, done func(int)) {

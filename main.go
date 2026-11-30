@@ -183,12 +183,14 @@ func main() {
 		switch {
 		case len(os.Args) > 1:
 			state.add(os.Args[1:])
-		case previous != nil:
-			state.offerRecovery(previous)
+		case len(previous) > 0:
+			state.offerRecoveries(previous)
 		}
 	})
 	err := mygo.App.Run()
-	previous.close(false)
+	for _, item := range previous {
+		item.close(false)
+	}
 	state.workers.Wait()
 	if err != nil {
 		log.Fatal(err)

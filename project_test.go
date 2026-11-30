@@ -336,7 +336,7 @@ func TestSameDirectoryProjectsCanSaveIndependently(t *testing.T) {
 func TestRecoverySkipsActiveSessions(t *testing.T) {
 	dir := t.TempDir()
 	first, previous, err := openRecoveryAt(dir)
-	if err != nil || previous != nil {
+	if err != nil || len(previous) != 0 {
 		t.Fatalf("first launch: %v, %v", previous, err)
 	}
 	t.Cleanup(func() { first.close(false) })
@@ -348,24 +348,24 @@ func TestRecoverySkipsActiveSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	second, previous, err := openRecoveryAt(dir)
-	if err != nil || previous != nil {
+	if err != nil || len(previous) != 0 {
 		t.Fatalf("active snapshot must stay private to the owner: %v, %v", previous, err)
 	}
 	second.close(true)
 	first.close(false)
 	third, previous, err := openRecoveryAt(dir)
-	if err != nil || previous == nil {
+	if err != nil || len(previous) != 1 {
 		t.Fatalf("stale snapshot should be available: %v, %v", previous, err)
 	}
 	defer third.close(true)
-	defer previous.close(true)
-	doc, err := readProject(previous.file.Name() + projectExt)
+	defer closeRecoveries(previous, true)
+	doc, err := readProject(previous[0].snapshotPath())
 	if err != nil || doc.Project != state.projectPath {
 		t.Fatalf("stale snapshot was not readable: %+v, %v", doc, err)
 	}
 }
 
-func TestRecoveryRemovesSupersededSessions(t *testing.T) {
+func TestRecoveryKeepsIndependentSessions(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Now()
 	create := func(name string, modified time.Time) (string, string) {
@@ -393,26 +393,24 @@ func TestRecoveryRemovesSupersededSessions(t *testing.T) {
 	}
 
 	current, previous, err := openRecoveryAt(dir)
-	if err != nil || previous == nil || previous.file.Name() != newRaw {
-		t.Fatalf("newest stale session was not selected: %v, %v", previous, err)
+	if err != nil || len(previous) != 2 || previous[0].file.Name() != newRaw || previous[1].file.Name() != oldRaw {
+		t.Fatalf("stale sessions were not all retained: %v, %v", previous, err)
 	}
 	t.Cleanup(func() {
 		current.close(true)
-		previous.close(true)
+		closeRecoveries(previous, true)
 	})
-	for _, path := range []string{oldRaw, oldSnapshot, orphan} {
-		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("superseded recovery remains at %s: %v", path, err)
-		}
+	if _, err := os.Stat(orphan); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("orphan recovery remains at %s: %v", orphan, err)
 	}
-	for _, path := range []string{newRaw, newSnapshot} {
+	for _, path := range []string{oldRaw, oldSnapshot, newRaw, newSnapshot} {
 		if _, err := os.Stat(path); err != nil {
-			t.Fatalf("newest recovery was removed at %s: %v", path, err)
+			t.Fatalf("independent recovery was removed at %s: %v", path, err)
 		}
 	}
 }
 
-func TestCorruptRecoveryIsDiscarded(t *testing.T) {
+func TestCorruptRecoveryIsPreserved(t *testing.T) {
 	dir := t.TempDir()
 	first, _, err := openRecoveryAt(dir)
 	if err != nil {
@@ -424,23 +422,42 @@ func TestCorruptRecoveryIsDiscarded(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapshot := first.file.Name() + projectExt
+	raw := first.file.Name()
 	first.close(false)
 	if err := os.WriteFile(snapshot, []byte("{"), 0600); err != nil {
 		t.Fatal(err)
 	}
 
 	current, previous, err := openRecoveryAt(dir)
-	if err != nil || previous == nil {
+	if err != nil || len(previous) != 1 {
 		t.Fatalf("open corrupt recovery: %v, %v", current, previous)
 	}
 	t.Cleanup(func() { current.close(true) })
-	state.offerRecovery(previous)
-	if !strings.Contains(state.status, "恢复快照已损坏并已丢弃") {
+	state.offerRecoveries(previous)
+	if !strings.Contains(state.status, "恢复快照已损坏并保留") {
 		t.Fatalf("status = %q", state.status)
 	}
-	for _, path := range []string{snapshot, strings.TrimSuffix(snapshot, projectExt)} {
+	for _, path := range []string{snapshot, raw} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("corrupt recovery was removed at %s: %v", path, err)
+		}
+	}
+}
+
+func TestRecoveryRemovesOrphanLocks(t *testing.T) {
+	dir := t.TempDir()
+	orphan := filepath.Join(dir, "session-orphan")
+	if err := os.WriteFile(orphan, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	current, previous, err := openRecoveryAt(dir)
+	if err != nil || len(previous) != 0 {
+		t.Fatalf("open with orphan: %v, %v", current, previous)
+	}
+	current.close(true)
+	for _, path := range []string{orphan} {
 		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("corrupt recovery remains at %s: %v", path, err)
+			t.Fatalf("orphan recovery remains at %s: %v", path, err)
 		}
 	}
 }
