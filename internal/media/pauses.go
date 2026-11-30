@@ -21,12 +21,12 @@ type pauseDetector struct {
 	windows            []pauseWindow
 }
 
-func newPauseDetector(info Info) *pauseDetector {
+func newPauseDetector(info Info, limit int64) *pauseDetector {
 	windowSize := (info.Rate + 39) / 40 // 25 ms, rounded up to a whole sample
 	stride := max(1, info.Rate/4000)
 	return &pauseDetector{
 		info: info, windowSize: windowSize, stride: stride,
-		limit: sampleIndex(info.Duration, info.Rate), buffer: make([]float32, windowSize*info.Channels),
+		limit: limit, buffer: make([]float32, windowSize*info.Channels),
 		pitch: make([]float64, windowSize/stride),
 	}
 }

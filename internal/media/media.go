@@ -34,6 +34,8 @@ type Progress func(float64)
 
 var ffmpegDebug = os.Getenv("SILENCECUT_FFMPEG_DEBUG") == "1"
 
+const maxAudioRate = 1_000_000
+
 type sourceIdentity struct {
 	file os.FileInfo
 }
@@ -131,9 +133,9 @@ func open(ctx context.Context, path string, mode C.int, token *C.CutCancel) (*C.
 		Video: metadata.video != 0, Width: int(metadata.width), Height: int(metadata.height),
 		hardwareDecoder: metadata.hardware_decoder != 0,
 	}
-	if info.Channels > 64 {
+	if info.Duration <= 0 || info.Rate <= 0 || info.Rate > maxAudioRate || info.Channels <= 0 || info.Channels > 64 {
 		C.cut_close(input)
-		return nil, Info{}, errors.New("音轨的声道数超过 64")
+		return nil, Info{}, errors.New("音轨元数据无效")
 	}
 	return input, info, nil
 }

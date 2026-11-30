@@ -23,6 +23,12 @@ type AudioAnalysis struct {
 	Automatic float64
 }
 
+const (
+	maxWaveformBins = 16 * 1024 * 1024
+	maxPauseWindows = 8 * 1024 * 1024
+	maxInt64        = int64(^uint64(0) >> 1)
+)
+
 func Waveform(ctx context.Context, path string, progress Progress) (Info, []timeline.Peak, error) {
 	result, err := analyzeAudio(ctx, path, true, nil, progress, nil)
 	return result.Info, result.Peaks, err
@@ -52,15 +58,23 @@ func analyzeAudio(ctx context.Context, path string, waveform bool, settings *tim
 		return AudioAnalysis{}, err
 	}
 	defer C.cut_close(in)
+	limit := sampleIndex(info.Duration, info.Rate)
+	if limit <= 0 || info.Rate <= 0 || info.Channels <= 0 ||
+		limit > int64(maxWaveformBins)*timeline.PeakSamples {
+		return AudioAnalysis{}, errors.New("素材时长或采样率超出波形处理范围")
+	}
 
 	var peaks []timeline.Peak
 	var pauses *pauseDetector
 	var quiet *quietDetector
 	if settings != nil {
 		if settings.MinPause > 0 {
-			pauses = newPauseDetector(info)
+			pauses = newPauseDetector(info, limit)
+			if (pauses.limit+int64(pauses.windowSize)-1)/int64(pauses.windowSize) > maxPauseWindows {
+				return AudioAnalysis{}, errors.New("素材时长超出停顿分析范围")
+			}
 		} else {
-			quiet = &quietDetector{info: info, threshold: float32(math.Pow(10, settings.Threshold/20))}
+			quiet = &quietDetector{info: info, limit: limit, threshold: float32(math.Pow(10, settings.Threshold/20))}
 		}
 	}
 	var until int64
@@ -77,14 +91,31 @@ func analyzeAudio(ctx context.Context, path string, waveform bool, settings *tim
 		}
 		received = true
 		pts := int64(frame.pts)
+		if pts < -timeline.Second || pts > info.Duration+timeline.Second {
+			return false, errors.New("音轨时间戳超出素材范围")
+		}
 		start := audioFrameStart(sampleIndex(pts, info.Rate), until, info.Rate)
-		end := start + int64(frame.samples)
+		samples := int64(frame.samples)
+		if samples <= 0 || start > maxInt64-samples {
+			return false, errors.New("音轨时间戳无效")
+		}
+		end := min(limit, start+samples)
+		if end <= until {
+			return waveform, nil
+		}
 		if end > until {
-			pcm := unsafe.Slice((*float32)(unsafe.Pointer(frame.audio)), int(frame.samples)*info.Channels)
-			pcm = pcm[int(max(0, until-start))*info.Channels:]
+			offset := max(int64(0), until-start)
+			if offset >= samples {
+				return waveform, nil
+			}
+			pcm := unsafe.Slice((*float32)(unsafe.Pointer(frame.audio)), int(samples)*info.Channels)
+			pcm = pcm[int(offset)*info.Channels:]
 			start = max(start, until)
 			if waveform {
-				peaks = appendPeaks(peaks, start, pcm, info.Channels)
+				peaks, err = appendPeaks(peaks, start, pcm, info.Channels)
+				if err != nil {
+					return false, err
+				}
 			}
 			if pauses != nil && pauses.cursor < pauses.limit {
 				pauses.add(ctx, start, pcm)
@@ -133,11 +164,32 @@ func analyzeAudio(ctx context.Context, path string, waveform bool, settings *tim
 	return result, err
 }
 
-func appendPeaks(peaks []timeline.Peak, start int64, pcm []float32, channels int) []timeline.Peak {
+func appendPeaks(peaks []timeline.Peak, start int64, pcm []float32, channels int) ([]timeline.Peak, error) {
 	const width = timeline.PeakSamples
+	if channels <= 0 {
+		return peaks, errors.New("音轨声道数无效")
+	}
+	if start < 0 {
+		return peaks, errors.New("音轨时间戳为负")
+	}
+	samples := int64(len(pcm) / channels)
+	if samples <= 0 {
+		return peaks, nil
+	}
+	if start > maxInt64-samples {
+		return peaks, errors.New("音轨时间戳溢出")
+	}
 	end := start + int64(len(pcm)/channels)
-	if needed := int((end-1)/width) + 1 - len(peaks); needed > 0 {
-		peaks = append(peaks, make([]timeline.Peak, needed)...)
+	last := (end - 1) / width
+	if last >= maxWaveformBins {
+		return peaks, errors.New("波形点数超出处理范围")
+	}
+	needed := last + 1 - int64(len(peaks))
+	if needed > 0 {
+		if needed > maxWaveformBins {
+			return peaks, errors.New("波形分配超出处理范围")
+		}
+		peaks = append(peaks, make([]timeline.Peak, int(needed))...)
 	}
 	for len(pcm) != 0 {
 		count := min(len(pcm), int(width-start%width)*channels)
@@ -150,11 +202,12 @@ func appendPeaks(peaks []timeline.Peak, start int64, pcm []float32, channels int
 		start += int64(count / channels)
 		pcm = pcm[count:]
 	}
-	return peaks
+	return peaks, nil
 }
 
 type quietDetector struct {
 	info          Info
+	limit         int64
 	threshold     float32
 	cursor, quiet int64
 	gaps          []timeline.Span
@@ -182,7 +235,7 @@ func (d *quietDetector) add(start int64, pcm []float32) {
 }
 
 func (d *quietDetector) clips(settings timeline.Settings) []timeline.Clip {
-	end := max(d.cursor, sampleIndex(d.info.Duration, d.info.Rate))
+	end := max(d.cursor, d.limit)
 	d.quiet += end - d.cursor
 	d.cursor = end
 	d.finishQuiet(d.info.Duration)

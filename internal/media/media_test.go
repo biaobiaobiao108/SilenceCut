@@ -100,6 +100,19 @@ func TestExportRetryRequiresMatchingMediaClock(t *testing.T) {
 	}
 }
 
+func TestAppendPeaksRejectsUnboundedAllocation(t *testing.T) {
+	pcm := make([]float32, timeline.PeakSamples)
+	if _, err := appendPeaks(nil, int64(maxWaveformBins)*timeline.PeakSamples, pcm, 1); err == nil {
+		t.Fatal("oversized waveform allocation was accepted")
+	}
+	if _, err := appendPeaks(nil, maxInt64-1, pcm, 1); err == nil {
+		t.Fatal("overflowing waveform timestamp was accepted")
+	}
+	if _, err := appendPeaks(nil, 0, pcm, 0); err == nil {
+		t.Fatal("invalid channel count was accepted")
+	}
+}
+
 func toneFixture(t *testing.T) string {
 	return stereoFixture(t, 12000, 0, func(int16) int16 { return 0 })
 }
