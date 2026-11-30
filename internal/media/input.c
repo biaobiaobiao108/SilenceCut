@@ -91,8 +91,9 @@ CutInput *cut_open(const char *path, int mode, CutCancel *cancel, CutInfo *info,
     in->decoded = av_frame_alloc();
     in->audio = av_frame_alloc();
     in->last_video = av_frame_alloc();
+    in->pending = av_frame_alloc();
     in->format = avformat_alloc_context();
-    if (!in->packet || !in->decoded || !in->audio || !in->last_video || !in->format) {
+    if (!in->packet || !in->decoded || !in->audio || !in->last_video || !in->pending || !in->format) {
         *err = AVERROR(ENOMEM);
         goto fail;
     }
@@ -169,6 +170,7 @@ void cut_close(CutInput *in) {
     swr_free(&in->convert);
     av_channel_layout_uninit(&in->layout);
     av_channel_layout_uninit(&in->source_layout);
+    av_frame_free(&in->pending);
     av_frame_free(&in->last_video);
     av_frame_free(&in->audio);
     av_frame_free(&in->decoded);
@@ -188,8 +190,10 @@ static int seek_input(CutInput *in, int index, int64_t timestamp) {
         if (in->decoder[i]) avcodec_flush_buffers(in->decoder[i]);
     swr_free(&in->convert);
     av_frame_unref(in->last_video);
+    av_frame_unref(in->pending);
     in->active = -1;
     in->eof = in->drain = 0;
+    in->convert_flush = in->resampled_eof = in->pending_audio = 0;
     in->next_pts[0] = in->next_pts[1] = AV_NOPTS_VALUE;
     return 1;
 }
@@ -239,6 +243,14 @@ void cut_error(int code, char *buf, int size) {
 
 static int decode_next(CutInput *in, CutFrame *frame) {
     av_frame_unref(in->decoded);
+    if (in->convert_flush) return 3;
+    if (in->pending->buf[0]) {
+        int err = av_frame_ref(in->decoded, in->pending);
+        av_frame_unref(in->pending);
+        if (err < 0) return err;
+        in->pending_audio = 1;
+        return 1;
+    }
     for (;;) {
         if (in->active >= 0) {
             int err = avcodec_receive_frame(in->decoder[in->active], in->decoded);
@@ -269,7 +281,14 @@ static int decode_next(CutInput *in, CutFrame *frame) {
             }
             continue;
         }
-        if (in->drain >= 2) return 0;
+        if (in->drain >= 2) {
+            if (in->convert && !in->resampled_eof) {
+                in->resampled_eof = 1;
+                in->convert_flush = 2;
+                return 3;
+            }
+            return 0;
+        }
         int which = in->drain++;
         if (in->decoder[which]) {
             int err = avcodec_send_packet(in->decoder[which], NULL);
@@ -282,11 +301,21 @@ static int decode_next(CutInput *in, CutFrame *frame) {
     }
 }
 
+static int flush_audio(CutInput *in, CutFrame *frame);
+
 static int convert_audio(CutInput *in, CutFrame *frame) {
     AVFrame *decoded = in->decoded, *audio = in->audio;
     int err;
     if (!in->convert || decoded->format != in->source_format || decoded->sample_rate != in->source_rate ||
         av_channel_layout_compare(&in->source_layout, &decoded->ch_layout) != 0) {
+        if (in->convert && !in->pending_audio) {
+            av_log(in->format, AV_LOG_VERBOSE, "audio format changed: %d Hz/%d ch to %d Hz/%d ch\n",
+                   in->source_rate, in->source_layout.nb_channels, decoded->sample_rate, decoded->ch_layout.nb_channels);
+            av_frame_unref(in->pending);
+            if ((err = av_frame_ref(in->pending, decoded)) < 0) return err;
+            in->convert_flush = 1;
+            return flush_audio(in, frame);
+        }
         swr_free(&in->convert);
         av_channel_layout_uninit(&in->source_layout);
         if ((err = av_channel_layout_copy(&in->source_layout, &decoded->ch_layout)) < 0) return err;
@@ -311,12 +340,44 @@ static int convert_audio(CutInput *in, CutFrame *frame) {
     if (err < 0) return err;
     frame->audio = (const float *)audio->data[0];
     frame->samples = audio->nb_samples = err;
+    in->pending_audio = 0;
+    return 1;
+}
+
+static int flush_audio(CutInput *in, CutFrame *frame) {
+    if (!in->convert) return 0;
+    AVFrame *audio = in->audio;
+    av_frame_unref(audio);
+    audio->format = AV_SAMPLE_FMT_FLT;
+    audio->sample_rate = in->rate;
+    audio->pts = in->next_pts[0] == AV_NOPTS_VALUE ? 0 : in->next_pts[0];
+    audio->time_base = AV_TIME_BASE_Q;
+    audio->nb_samples = swr_get_out_samples(in->convert, 0);
+    if (audio->nb_samples <= 0) return 0;
+    if (av_channel_layout_copy(&audio->ch_layout, &in->layout) < 0) return AVERROR(ENOMEM);
+    if (av_frame_get_buffer(audio, 0) < 0) return AVERROR(ENOMEM);
+    int err = swr_convert(in->convert, audio->data, audio->nb_samples, NULL, 0);
+    if (err < 0) return err;
+    if (err == 0) return 0;
+    frame->pts = audio->pts;
+    frame->audio = (const float *)audio->data[0];
+    frame->samples = audio->nb_samples = err;
     return 1;
 }
 
 int cut_next(CutInput *in, CutFrame *frame) {
     int which = decode_next(in, frame);
     if (which <= 0) return which;
+    if (which == 3) {
+        int err = flush_audio(in, frame);
+        if (err < 0) return err;
+        if (err == 0) {
+            in->convert_flush = 0;
+            return cut_next(in, frame);
+        }
+        in->next_pts[0] = frame->pts + av_rescale_q(frame->samples, (AVRational){1, in->rate}, AV_TIME_BASE_Q);
+        return 1;
+    }
     int64_t pts = in->decoded->best_effort_timestamp;
     int index = which == 1 ? in->audio_index : in->video_index;
     AVRational base = in->format->streams[index]->time_base;
@@ -331,6 +392,7 @@ int cut_next(CutInput *in, CutFrame *frame) {
     }
     int err = convert_audio(in, frame);
     if (err < 0) return err;
+    if (err == 0) return cut_next(in, frame);
     in->next_pts[0] = frame->pts + av_rescale_q(frame->samples, (AVRational){1, in->rate}, AV_TIME_BASE_Q);
     return 1;
 }

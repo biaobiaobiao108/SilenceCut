@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"math"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -172,6 +173,107 @@ func TestPreviewDownmixesCenterChannel(t *testing.T) {
 	}
 	if left < .1 || right < .1 {
 		t.Fatalf("center channel lost in stereo: left %.3f right %.3f", left, right)
+	}
+}
+
+func TestPreviewReadsEveryResampledSample(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg CLI is used to generate a surround fixture")
+	}
+	source := filepath.Join(t.TempDir(), "tail.flac")
+	out, err := exec.Command(ffmpeg, "-v", "error", "-f", "lavfi", "-i",
+		"anoisesrc=color=pink:sample_rate=48000:duration=1:amplitude=0.2,pan=5.1|c0=c0|c1=c0|c2=c0|c3=c0|c4=c0|c5=c0",
+		source).CombinedOutput()
+	if err != nil {
+		t.Fatalf("fixture: %v\n%s", err, out)
+	}
+	decoder, err := media.OpenAudio(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer decoder.Close()
+	want := decoder.Len()
+	channels := int64(decoder.Channels())
+	buf := make([]float32, 4096)
+	var got int64
+	for {
+		n, err := decoder.Read(buf)
+		got += int64(n) / channels
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got != want {
+		t.Fatalf("decoded %d frames, want %d", got, want)
+	}
+}
+
+func TestPreviewReadsDynamicRateSwitch(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg CLI is used to generate a dynamic-rate fixture")
+	}
+	dir := t.TempDir()
+	first := filepath.Join(dir, "first.ts")
+	second := filepath.Join(dir, "second.ts")
+	source := filepath.Join(dir, "switch.ts")
+	for _, part := range []struct {
+		path, audio string
+	}{
+		{first, "sine=frequency=440:sample_rate=44100:duration=1"},
+		{second, "sine=frequency=660:sample_rate=48000:duration=1"},
+	} {
+		out, err := exec.Command(ffmpeg, "-v", "error", "-f", "lavfi", "-i", part.audio,
+			"-c:a", "ac3", "-b:a", "128k", "-f", "mpegts", part.path).CombinedOutput()
+		if err != nil {
+			t.Fatalf("fixture: %v\n%s", err, out)
+		}
+	}
+	firstData, err := os.ReadFile(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondData, err := os.ReadFile(second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(source, append(firstData, secondData...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, peaks, err := media.Waveform(context.Background(), source, func(float64) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantBins := (int64(math.Round(float64(info.Duration)*float64(info.Rate)/float64(timeline.Second))) +
+		timeline.PeakSamples - 1) / timeline.PeakSamples
+	if int64(len(peaks)) != wantBins {
+		t.Fatalf("waveform has %d bins, want %d", len(peaks), wantBins)
+	}
+	decoder, err := media.OpenAudio(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer decoder.Close()
+	want := decoder.Len()
+	channels := int64(decoder.Channels())
+	buf := make([]float32, 4096)
+	var got int64
+	for {
+		n, err := decoder.Read(buf)
+		got += int64(n) / channels
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got != want {
+		t.Fatalf("decoded %d frames across sample-rate switch, want %d", got, want)
 	}
 }
 

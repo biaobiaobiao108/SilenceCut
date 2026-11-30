@@ -108,9 +108,15 @@ func analyzeAudio(ctx context.Context, path string, waveform bool, settings *tim
 			if offset >= samples {
 				return waveform, nil
 			}
+			visibleStart := max(start, until)
+			visibleSamples := end - visibleStart
+			if visibleSamples <= 0 {
+				return waveform, nil
+			}
 			pcm := unsafe.Slice((*float32)(unsafe.Pointer(frame.audio)), int(samples)*info.Channels)
 			pcm = pcm[int(offset)*info.Channels:]
-			start = max(start, until)
+			pcm = pcm[:int(visibleSamples)*info.Channels]
+			start = visibleStart
 			if waveform {
 				peaks, err = appendPeaks(peaks, start, pcm, info.Channels)
 				if err != nil {
