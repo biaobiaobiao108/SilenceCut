@@ -48,7 +48,7 @@ else
 fi
 [ "$actual" = "$sha" ] || { echo "FFmpeg source digest mismatch: $archive" >&2; exit 1; }
 
-src="$work/source-$target-$arch"
+src="$work/source-$version-$target-$arch"
 mkdir -p "$src"
 if [ ! -f "$src/configure" ]; then
   tar -xf "$archive" --strip-components 1 -C "$src"
@@ -65,6 +65,8 @@ if [ "$target" = mingw32 ]; then
     fi
   done
 fi
+# Install into a clean prefix so removed libraries cannot survive an upgrade.
+rm -rf "$sdk"
 # Keep the runtime focused on local media, with the platform H.264 encoder and native AAC/PCM.
 ./configure --prefix="$sdk" --arch="$arch" --target-os="$target" \
   --disable-programs --disable-doc --disable-static --enable-shared \
