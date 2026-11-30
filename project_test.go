@@ -138,26 +138,66 @@ func TestProjectSaveRejectsStaleVersion(t *testing.T) {
 	}
 }
 
-func TestProjectSaveAsReplacesExistingTarget(t *testing.T) {
+func TestProjectSaveAsRequiresConfirmedOverwrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "已有项目.silencecut")
 	if err := os.WriteFile(path, []byte("old"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	source := &app{opts: filterOptions{preset: "慢"}}
-	if err := source.saveProjectAs(path); err != nil {
+	if err := source.saveProjectAs(path, ""); err == nil {
+		t.Fatal("save as replaced an existing target without confirmation")
+	}
+	original, err := os.ReadFile(path)
+	if err != nil || string(original) != "old" {
+		t.Fatalf("unconfirmed target changed: %q, %v", original, err)
+	}
+	revision, err := projectRevision(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := source.saveProjectAs(path, revision); err != nil {
 		t.Fatal(err)
 	}
 	doc, err := readProject(path)
 	if err != nil || doc.Preset != "慢" || source.projectPath != path || source.projectDirty {
 		t.Fatalf("save as over existing target: %+v, %v, path=%s dirty=%t", doc, err, source.projectPath, source.projectDirty)
 	}
+
+	revision, err = projectRevision(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("changed elsewhere"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := source.saveProjectAs(path, revision); !errors.Is(err, errProjectConflict) {
+		t.Fatalf("save as overwrote a target changed after confirmation: %v", err)
+	}
+	current, err := os.ReadFile(path)
+	if err != nil || string(current) != "changed elsewhere" {
+		t.Fatalf("changed target was overwritten: %q, %v", current, err)
+	}
+
+	revision, err = projectRevision(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	lock, err := lockProjectSave(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer lock.Close()
-	if err := source.saveProjectAs(path); !errors.Is(err, errProjectConflict) {
+	if err := source.saveProjectAs(path, revision); !errors.Is(err, errProjectConflict) {
 		t.Fatalf("save as while target is locked: %v", err)
+	}
+}
+
+func TestProjectSavePathAddsExtensionBeforeCheckingTarget(t *testing.T) {
+	if got := projectSavePath(filepath.Join("tmp", "example")); got != filepath.Join("tmp", "example.silencecut") {
+		t.Fatalf("save path = %q", got)
+	}
+	if got := projectSavePath(filepath.Join("tmp", "example.SILENCECUT")); got != filepath.Join("tmp", "example.SILENCECUT") {
+		t.Fatalf("existing extension changed: %q", got)
 	}
 }
 

@@ -230,12 +230,23 @@ func replaceProjectVersion(from, path, revision string) error {
 		return err
 	}
 	defer lock.Close()
-	f, err := os.Open(path)
+	current, err := projectRevision(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return errProjectConflict
 	}
 	if err != nil {
 		return err
+	}
+	if current != revision {
+		return errProjectConflict
+	}
+	return replaceProject(from, path)
+}
+
+func projectRevision(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
 	}
 	digest := sha256.New()
 	_, err = io.Copy(digest, f)
@@ -243,12 +254,9 @@ func replaceProjectVersion(from, path, revision string) error {
 		err = closeErr
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
-	if fmt.Sprintf("%x", digest.Sum(nil)) != revision {
-		return errProjectConflict
-	}
-	return replaceProject(from, path)
+	return fmt.Sprintf("%x", digest.Sum(nil)), nil
 }
 
 func validProjectClips(clips []timeline.Clip, duration int64) bool {
@@ -650,12 +658,14 @@ func (a *app) saveProject(path string, create bool) error {
 	return nil
 }
 
-func (a *app) saveProjectAs(path string) error {
+func (a *app) saveProjectAs(path, overwriteRevision string) error {
 	path, err := filepath.Abs(path)
 	if err != nil {
 		return err
 	}
-	revision, err := saveProjectFile(path, a.snapshot(path), publishProjectAs)
+	revision, err := saveProjectFile(path, a.snapshot(path), func(from, to string) error {
+		return publishProjectAs(from, to, overwriteRevision)
+	})
 	if err != nil {
 		return err
 	}
@@ -663,18 +673,15 @@ func (a *app) saveProjectAs(path string) error {
 	return nil
 }
 
-func publishProjectAs(from, to string) error {
-	if _, err := os.Stat(to); errors.Is(err, os.ErrNotExist) {
-		return createProject(from, to)
-	} else if err != nil {
+func publishProjectAs(from, to, overwriteRevision string) error {
+	if overwriteRevision == "" {
+		err := createProject(from, to)
+		if errors.Is(err, os.ErrExist) {
+			return errProjectConflict
+		}
 		return err
 	}
-	lock, err := lockProjectSave(to)
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	return replaceProject(from, to)
+	return replaceProjectVersion(from, to, overwriteRevision)
 }
 
 func (a *app) finishProjectSave(path, revision string) {
@@ -705,19 +712,54 @@ func (a *app) chooseNewProjectPath(done func()) {
 			if err != nil {
 				a.status = err.Error()
 			} else if path != "" {
-				if !isProject(path) {
-					path += projectExt
-				}
-				if err := a.saveProjectAs(path); err != nil {
-					a.status = "无法保存项目 · " + err.Error()
-					return
-				}
-				if done != nil {
-					done()
-				}
+				a.saveNewProjectPath(path, done)
 			}
 		})
 	})
+}
+
+func projectSavePath(path string) string {
+	if !isProject(path) {
+		return path + projectExt
+	}
+	return path
+}
+
+func (a *app) saveNewProjectPath(selected string, done func()) {
+	path := projectSavePath(selected)
+	appended := path != selected
+	revision := ""
+	if _, err := os.Stat(path); err == nil {
+		var err error
+		revision, err = projectRevision(path)
+		if err != nil {
+			a.status = "无法保存项目 · " + err.Error()
+			return
+		}
+		if appended {
+			a.projectPrompt("覆盖已有项目？", filepath.Base(path)+" 已存在，保存会替换其中内容。",
+				[]string{"覆盖", "取消"}, func(choice int) {
+					if choice == 0 {
+						a.finishProjectAs(path, revision, done)
+					}
+				})
+			return
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		a.status = "无法保存项目 · " + err.Error()
+		return
+	}
+	a.finishProjectAs(path, revision, done)
+}
+
+func (a *app) finishProjectAs(path, revision string, done func()) {
+	if err := a.saveProjectAs(path, revision); err != nil {
+		a.status = "无法保存项目 · " + err.Error()
+		return
+	}
+	if done != nil {
+		done()
+	}
 }
 
 func isProject(path string) bool { return strings.EqualFold(filepath.Ext(path), projectExt) }

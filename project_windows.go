@@ -16,7 +16,11 @@ func replaceProject(from, to string) error {
 }
 
 func createProject(from, to string) error {
-	return moveProject(from, to, windows.MOVEFILE_WRITE_THROUGH)
+	err := moveProject(from, to, windows.MOVEFILE_WRITE_THROUGH)
+	if errors.Is(err, windows.ERROR_FILE_EXISTS) || errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+		return os.ErrExist
+	}
+	return err
 }
 
 func moveProject(from, to string, flags uint32) error {
