@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -180,7 +181,6 @@ func TestProjectRejectsInvalidOptions(t *testing.T) {
 		edit func(*projectDocument)
 	}{
 		{"unknown preset", func(doc *projectDocument) { doc.Preset = "未知" }},
-		{"invalid custom value", func(doc *projectDocument) { doc.Before = "bad" }},
 		{"selected out of range", func(doc *projectDocument) { doc.Selected = 2 }},
 		{"view outside media", func(doc *projectDocument) { doc.ViewStart = duration }},
 		{"selection outside media", func(doc *projectDocument) { doc.Selection.End = duration + 1 }},
@@ -191,13 +191,83 @@ func TestProjectRejectsInvalidOptions(t *testing.T) {
 			doc.Assets = slices.Clone(base.Assets)
 			tt.edit(&doc)
 			path := filepath.Join(t.TempDir(), "invalid.silencecut")
-			if err := writeProject(path, doc); err != nil {
+			if err := writeProject(path, base); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := readProject(path); err == nil {
-				t.Fatal("invalid project was accepted")
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := writeProject(path, doc); err == nil {
+				t.Fatal("invalid project was written")
+			}
+			after, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(before, after) {
+				t.Fatal("invalid save replaced the existing project")
 			}
 		})
+	}
+}
+
+func TestInvalidDraftKeepsLastValidProjectOptions(t *testing.T) {
+	duration := 5 * timeline.Second
+	clips := []timeline.Clip{{Span: timeline.Span{End: duration}, Keep: true}}
+	item := &asset{
+		path: "source.wav", name: "source.wav", info: media.Info{Duration: duration, Rate: 48000, Channels: 1},
+		history: timeline.History{Clips: clips}, filtered: clips,
+	}
+	valid := filterOptions{preset: "自定义", level: "-38", before: "0.2", after: "0.3", ends: true}
+	a := &app{
+		assets: []*asset{item}, selected: item, opts: valid,
+		projectState: projectState{savedOpts: valid},
+	}
+	a.opts.before = ""
+	a.markProject()
+	path := filepath.Join(t.TempDir(), "draft.silencecut")
+	if err := writeProject(path, a.snapshot(path)); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := readProject(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Before != valid.before || doc.Level != valid.level || doc.After != valid.after ||
+		!slices.Equal(doc.Assets[0].Clips, clips) {
+		t.Fatalf("saved invalid draft or lost clips: %+v", doc)
+	}
+}
+
+func TestReadRepairsInvalidLegacyFilterDraft(t *testing.T) {
+	duration := 5 * timeline.Second
+	clips := []timeline.Clip{{Span: timeline.Span{End: duration}, Keep: true}}
+	item := &asset{
+		path: "source.wav", name: "source.wav", info: media.Info{Duration: duration, Rate: 48000, Channels: 1},
+		history: timeline.History{Clips: clips}, filtered: clips,
+	}
+	valid := filterOptions{preset: "自定义", level: "-40", before: "0.1", after: "0.2"}
+	a := &app{assets: []*asset{item}, selected: item, opts: valid}
+	doc := a.snapshot("")
+	doc.Before = ""
+	doc.After = "NaN"
+	data, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "legacy.silencecut")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	repaired, err := readProject(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !repaired.optionsRepaired || repaired.Preset != "自定义" ||
+		repaired.Before != defaultFilterOptions().before || repaired.After != defaultFilterOptions().after ||
+		!slices.Equal(repaired.Assets[0].Clips, clips) {
+		t.Fatalf("legacy draft was not repaired safely: %+v", repaired)
 	}
 }
 

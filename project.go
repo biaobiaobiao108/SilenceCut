@@ -66,12 +66,14 @@ type projectDocument struct {
 	ViewStart       int64          `json:"view_start"`
 	ViewLength      int64          `json:"view_length"`
 	Selection       timeline.Span  `json:"selection"`
+	optionsRepaired bool
 }
 
 func (a *app) snapshot(path string) projectDocument {
+	opts := a.projectOptions()
 	doc := projectDocument{
-		Version: 1, Preset: a.opts.preset, Level: a.opts.level, Before: a.opts.before, After: a.opts.after,
-		Ends: a.opts.ends, OriginalPreview: a.originalPreview,
+		Version: 1, Preset: opts.preset, Level: opts.level, Before: opts.before, After: opts.after,
+		Ends: opts.ends, OriginalPreview: a.originalPreview,
 		Selected: slices.Index(a.assets, a.selected), Position: a.position, ViewStart: a.viewStart, ViewLength: a.viewLength,
 		Selection: a.selection,
 	}
@@ -100,6 +102,9 @@ func writeProject(path string, doc projectDocument) error {
 }
 
 func saveProjectFile(path string, doc projectDocument, publish func(string, string) error) (string, error) {
+	if err := validProjectDocument(doc); err != nil {
+		return "", err
+	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".silencecut-project-*")
 	if err != nil {
 		return "", err
@@ -154,10 +159,33 @@ func readProjectVersion(path string) (projectDocument, string, error) {
 			return doc, "", fmt.Errorf("素材记录无效 · %s", item.Path)
 		}
 	}
+	doc.optionsRepaired = normalizeProjectOptions(&doc)
 	if err := validProjectDocument(doc); err != nil {
 		return doc, "", err
 	}
 	return doc, fmt.Sprintf("%x", digest.Sum(nil)), nil
+}
+
+func normalizeProjectOptions(doc *projectDocument) bool {
+	if doc.Preset != "自定义" {
+		return false
+	}
+	options := filterOptions{preset: doc.Preset, level: doc.Level, before: doc.Before, after: doc.After, ends: doc.Ends}
+	_, issues := options.custom()
+	if issues[0] == "" && issues[1] == "" && issues[2] == "" {
+		return false
+	}
+	defaults := defaultFilterOptions()
+	if issues[0] != "" {
+		doc.Level = defaults.level
+	}
+	if issues[1] != "" {
+		doc.Before = defaults.before
+	}
+	if issues[2] != "" {
+		doc.After = defaults.after
+	}
+	return true
 }
 
 func validProjectDocument(doc projectDocument) error {
@@ -238,6 +266,8 @@ type projectState struct {
 	projectPath     string
 	projectRevision string
 	projectDirty    bool
+	savedOpts       filterOptions
+	projectNotice   string
 	closeApproved   bool
 	closePending    bool
 	recovery        *recoveryFile
@@ -248,10 +278,23 @@ type projectState struct {
 }
 
 func (a *app) markProject() {
+	if _, err := a.opts.settings(0); err == nil {
+		a.savedOpts = a.opts
+	}
 	if a.projectPath != "" || len(a.assets) > 0 || a.projectDirty {
 		a.projectDirty = true
 		a.scheduleRecovery()
 	}
+}
+
+func (a *app) projectOptions() filterOptions {
+	if a.savedOpts.preset != "" {
+		return a.savedOpts
+	}
+	if _, err := a.opts.settings(0); err == nil {
+		return a.opts
+	}
+	return defaultFilterOptions()
 }
 
 func (a *app) scheduleRecovery() {
@@ -673,6 +716,11 @@ func (a *app) loadProject(doc projectDocument, path, revision string, recovered 
 	a.refreshProjectTitle()
 	a.assets, a.selected = nil, nil
 	a.opts = filterOptions{preset: doc.Preset, level: doc.Level, before: doc.Before, after: doc.After, ends: doc.Ends}
+	a.savedOpts = a.opts
+	a.projectNotice = ""
+	if doc.optionsRepaired {
+		a.projectNotice = "过滤设置草稿无效，已恢复为默认值"
+	}
 	a.originalPreview = doc.OriginalPreview
 	a.selection, a.waveDrag, a.overviewDrag = timeline.Span{}, waveGesture{}, overviewGesture{}
 	for _, saved := range doc.Assets {
@@ -704,6 +752,10 @@ func (a *app) loadProject(doc projectDocument, path, revision string, recovered 
 		a.resumeProjectSources()
 	} else {
 		a.status = "已打开项目"
+		if a.projectNotice != "" {
+			a.status += " · " + a.projectNotice
+			a.projectNotice = ""
+		}
 	}
 }
 
@@ -798,6 +850,10 @@ func (a *app) loadProjectSources(items []*asset, relink string) {
 				status = "已取消读取项目素材"
 			} else if bad > 0 {
 				status = fmt.Sprintf("%d 个素材需要重新定位", bad)
+			}
+			if a.projectNotice != "" {
+				status += " · " + a.projectNotice
+				a.projectNotice = ""
 			}
 			a.end(status)
 		})

@@ -34,6 +34,10 @@ type filterOptions struct {
 	ends                         bool
 }
 
+func defaultFilterOptions() filterOptions {
+	return filterOptions{preset: "中等", level: "-40", before: "0.10", after: "0.10"}
+}
+
 func (f filterOptions) settings(automatic float64) (timeline.Settings, error) {
 	s := timeline.Settings{Threshold: automatic, OnlyEnds: f.ends}
 	switch f.preset {
@@ -131,9 +135,8 @@ type app struct {
 }
 
 func main() {
-	state := &app{
-		opts: filterOptions{preset: "中等", level: "-40", before: "0.10", after: "0.10"},
-	}
+	opts := defaultFilterOptions()
+	state := &app{opts: opts, projectState: projectState{savedOpts: opts}}
 	recovery, previous, recoveryErr := openRecovery()
 	state.recovery = recovery
 	if recoveryErr != nil {
