@@ -49,6 +49,33 @@ func TestFilterRejectsSourceChangeDuringAnalysis(t *testing.T) {
 	}
 }
 
+func TestProjectSourceRejectsChangeDuringWaveform(t *testing.T) {
+	path := selectionExportFixture(t)
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shortened := original[:44+48000*2]
+	binary.LittleEndian.PutUint32(shortened[4:8], uint32(len(shortened)-8))
+	binary.LittleEndian.PutUint32(shortened[40:44], uint32(len(shortened)-44))
+	replaced := false
+	_, _, _, _, err = inspectProjectSource(t.Context(), path, stampOf(file), media.Info{}, false, func(progress float64) {
+		if progress >= .45 && !replaced {
+			replaced = true
+			if writeErr := os.WriteFile(path, shortened, 0600); writeErr != nil {
+				t.Fatal(writeErr)
+			}
+		}
+	})
+	if !replaced || err == nil {
+		t.Fatalf("source replaced = %t, project load error = %v", replaced, err)
+	}
+}
+
 func TestCloseWaitsForActiveJobBeforePrompting(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -883,21 +884,9 @@ func (a *app) loadProjectSources(items []*asset, relink string) {
 			if relink != "" {
 				source = relink
 			}
-			file, err := os.Stat(source)
-			if err == nil && relink == "" && item.source != (sourceStamp{}) && stampOf(file) != item.source {
-				err = errors.New("源文件已改变，请重新定位")
-			}
-			var info media.Info
-			var peaks []timeline.Peak
-			if err == nil {
-				info, peaks, err = media.Waveform(ctx, source, func(f float64) {
-					report((float64(i) + f) / float64(len(items)))
-				})
-			}
-			if err == nil && item.info.Duration != 0 &&
-				(info.Duration != item.info.Duration || info.Video != item.info.Video) {
-				err = errors.New("素材类型或时长与项目不同")
-			}
+			file, info, peaks, automatic, err := inspectProjectSource(ctx, source, item.source, item.info, relink != "", func(f float64) {
+				report((float64(i) + f) / float64(len(items)))
+			})
 			if ctx.Err() != nil {
 				break
 			}
@@ -905,10 +894,6 @@ func (a *app) loadProjectSources(items []*asset, relink string) {
 				bad++
 			}
 			wave := timeline.BuildWaveform(peaks)
-			var automatic float64
-			if err == nil && relink != "" {
-				automatic = timeline.AutomaticThreshold(peaks)
-			}
 			a.win.Update(func() {
 				if a.closing {
 					return
@@ -952,6 +937,37 @@ func (a *app) loadProjectSources(items []*asset, relink string) {
 			a.end(status)
 		})
 	})
+}
+
+func inspectProjectSource(ctx context.Context, source string, expectedStamp sourceStamp, expected media.Info, relink bool, progress media.Progress) (os.FileInfo, media.Info, []timeline.Peak, float64, error) {
+	before, err := os.Stat(source)
+	if err == nil && !relink && expectedStamp != (sourceStamp{}) && stampOf(before) != expectedStamp {
+		err = errors.New("源文件已改变，请重新定位")
+	}
+	var info media.Info
+	var peaks []timeline.Peak
+	if err == nil {
+		info, peaks, err = media.Waveform(ctx, source, progress)
+	}
+	if err != nil {
+		return nil, media.Info{}, nil, 0, err
+	}
+	after, err := os.Stat(source)
+	if err != nil {
+		return nil, media.Info{}, nil, 0, err
+	}
+	if changed(before, after) {
+		return nil, media.Info{}, nil, 0, errors.New("素材在读取期间已改变，请重新定位")
+	}
+	if expected.Duration != 0 && (info.Duration != expected.Duration || info.Video != expected.Video ||
+		info.Rate != expected.Rate || info.Channels != expected.Channels) {
+		return nil, media.Info{}, nil, 0, errors.New("素材参数与项目不同")
+	}
+	var automatic float64
+	if relink {
+		automatic = timeline.AutomaticThreshold(peaks)
+	}
+	return after, info, peaks, automatic, nil
 }
 
 func (a *app) relinkProjectSource(item *asset) {
