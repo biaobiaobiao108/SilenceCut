@@ -25,6 +25,7 @@ type AudioDecoder struct {
 	release          func()
 	in               *C.CutInput
 	info             Info
+	identity         sourceIdentity
 	length, position int64
 	start, end       int64
 	frame            C.CutFrame
@@ -46,13 +47,23 @@ func OpenAudioContext(ctx context.Context, path string) (*AudioDecoder, error) {
 	if err != nil {
 		return nil, err
 	}
+	identity, err := newSourceIdentity(path)
+	if err != nil {
+		release()
+		return nil, err
+	}
 	in, info, err := openAudioInput(ctx, path, token)
 	if err != nil {
 		release()
 		return nil, err
 	}
+	if err := identity.verify(path); err != nil {
+		C.cut_close(in)
+		release()
+		return nil, err
+	}
 	return &AudioDecoder{
-		path: path, ctx: ctx, cancel: token, release: release, in: in, info: info,
+		path: path, ctx: ctx, cancel: token, release: release, in: in, info: info, identity: identity,
 		length: sampleIndex(info.Duration, info.Rate), done: make(chan struct{}),
 	}, nil
 }
@@ -115,8 +126,15 @@ func (d *AudioDecoder) Close() error {
 }
 
 func (d *AudioDecoder) restart() error {
+	if err := d.identity.verify(d.path); err != nil {
+		return err
+	}
 	in, info, err := openAudioInput(d.ctx, d.path, d.cancel)
 	if err != nil {
+		return err
+	}
+	if err := d.identity.verify(d.path); err != nil {
+		C.cut_close(in)
 		return err
 	}
 	if info.Rate != d.info.Rate || info.Channels != d.info.Channels || info.Duration != d.info.Duration {

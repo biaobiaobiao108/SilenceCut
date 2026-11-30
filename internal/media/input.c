@@ -331,8 +331,10 @@ static int convert_audio(CutInput *in, CutFrame *frame) {
     audio->sample_rate = in->rate;
     audio->pts = frame->pts;
     audio->time_base = AV_TIME_BASE_Q;
-    audio->nb_samples = swr_get_out_samples(in->convert, decoded->nb_samples);
-    if (audio->nb_samples <= 0) return AVERROR_INVALIDDATA;
+    int capacity = swr_get_out_samples(in->convert, decoded->nb_samples);
+    if (capacity < 0) return capacity;
+    if (capacity == 0) return AVERROR_INVALIDDATA;
+    audio->nb_samples = capacity;
     if ((err = av_channel_layout_copy(&audio->ch_layout, &in->layout)) < 0) return err;
     if ((err = av_frame_get_buffer(audio, 0)) < 0) return err;
     err = swr_convert(in->convert, audio->data, audio->nb_samples,
@@ -352,11 +354,14 @@ static int flush_audio(CutInput *in, CutFrame *frame) {
     audio->sample_rate = in->rate;
     audio->pts = in->next_pts[0] == AV_NOPTS_VALUE ? 0 : in->next_pts[0];
     audio->time_base = AV_TIME_BASE_Q;
-    audio->nb_samples = swr_get_out_samples(in->convert, 0);
-    if (audio->nb_samples <= 0) return 0;
-    if (av_channel_layout_copy(&audio->ch_layout, &in->layout) < 0) return AVERROR(ENOMEM);
-    if (av_frame_get_buffer(audio, 0) < 0) return AVERROR(ENOMEM);
-    int err = swr_convert(in->convert, audio->data, audio->nb_samples, NULL, 0);
+    int capacity = swr_get_out_samples(in->convert, 0);
+    if (capacity < 0) return capacity;
+    if (capacity == 0) return 0;
+    audio->nb_samples = capacity;
+    int err = av_channel_layout_copy(&audio->ch_layout, &in->layout);
+    if (err < 0) return err;
+    if ((err = av_frame_get_buffer(audio, 0)) < 0) return err;
+    err = swr_convert(in->convert, audio->data, audio->nb_samples, NULL, 0);
     if (err < 0) return err;
     if (err == 0) return 0;
     frame->pts = audio->pts;

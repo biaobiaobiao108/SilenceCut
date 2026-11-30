@@ -99,35 +99,23 @@ func analyzeAudio(ctx context.Context, path string, waveform bool, settings *tim
 		if samples <= 0 || start > maxInt64-samples {
 			return false, errors.New("音轨时间戳无效")
 		}
-		end := min(limit, start+samples)
-		if end <= until {
-			return waveform, nil
-		}
-		if end > until {
-			offset := max(int64(0), until-start)
-			if offset >= samples {
-				return waveform, nil
-			}
-			visibleStart := max(start, until)
+		visibleStart, end, visible := audioFrameWindow(start, samples, until, limit)
+		if visible {
 			visibleSamples := end - visibleStart
-			if visibleSamples <= 0 {
-				return waveform, nil
-			}
 			pcm := unsafe.Slice((*float32)(unsafe.Pointer(frame.audio)), int(samples)*info.Channels)
-			pcm = pcm[int(offset)*info.Channels:]
+			pcm = pcm[int(visibleStart-start)*info.Channels:]
 			pcm = pcm[:int(visibleSamples)*info.Channels]
-			start = visibleStart
 			if waveform {
-				peaks, err = appendPeaks(peaks, start, pcm, info.Channels)
+				peaks, err = appendPeaks(peaks, visibleStart, pcm, info.Channels)
 				if err != nil {
 					return false, err
 				}
 			}
 			if pauses != nil && pauses.cursor < pauses.limit {
-				pauses.add(ctx, start, pcm)
+				pauses.add(ctx, visibleStart, pcm)
 			}
 			if quiet != nil {
-				quiet.add(start, pcm)
+				quiet.add(visibleStart, pcm)
 			}
 			until = end
 		}
@@ -140,6 +128,10 @@ func analyzeAudio(ctx context.Context, path string, waveform bool, settings *tim
 			progress(fraction(pauses.cursor, pauses.limit))
 		} else {
 			progress(fraction(pts, info.Duration))
+		}
+		if until >= limit {
+			progress(1)
+			return true, ctx.Err()
 		}
 		return done && !waveform, ctx.Err()
 	})
@@ -168,6 +160,15 @@ func analyzeAudio(ctx context.Context, path string, waveform bool, settings *tim
 		return result, err
 	}
 	return result, err
+}
+
+func audioFrameWindow(start, samples, until, limit int64) (visibleStart, end int64, visible bool) {
+	end = min(limit, start+samples)
+	visibleStart = max(start, until)
+	if visibleStart >= end {
+		return 0, 0, false
+	}
+	return visibleStart, end, true
 }
 
 func appendPeaks(peaks []timeline.Peak, start int64, pcm []float32, channels int) ([]timeline.Peak, error) {

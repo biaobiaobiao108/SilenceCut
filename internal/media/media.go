@@ -57,7 +57,7 @@ func (s sourceIdentity) verify(path string) error {
 		return err
 	}
 	if s.file == nil || !os.SameFile(s.file, file) || s.file.Size() != file.Size() || !s.file.ModTime().Equal(file.ModTime()) {
-		return errors.New("素材在导出期间已改变，请重新过滤")
+		return errors.New("素材在读取期间已改变，请重新过滤")
 	}
 	return nil
 }

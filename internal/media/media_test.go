@@ -113,6 +113,48 @@ func TestAppendPeaksRejectsUnboundedAllocation(t *testing.T) {
 	}
 }
 
+func TestAudioFrameWindowHandlesIrregularTimestamps(t *testing.T) {
+	tests := []struct {
+		name                  string
+		start, samples, until int64
+		wantStart, wantEnd    int64
+		visible               bool
+	}{
+		{"negative preroll", -4800, 1024, 0, 0, 0, false},
+		{"duplicate timestamp", 0, 1024, 1024, 0, 0, false},
+		{"backward timestamp", 4096, 1024, 8192, 0, 0, false},
+		{"starts after media end", 48000, 1024, 47000, 0, 0, false},
+		{"partial overlap", 512, 2048, 1024, 1024, 2560, true},
+		{"forward discontinuity", 20000, 1024, 1024, 20000, 21024, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			start, end, visible := audioFrameWindow(tt.start, tt.samples, tt.until, 48000)
+			if start != tt.wantStart || end != tt.wantEnd || visible != tt.visible {
+				t.Fatalf("got [%d,%d) visible=%t, want [%d,%d) visible=%t",
+					start, end, visible, tt.wantStart, tt.wantEnd, tt.visible)
+			}
+		})
+	}
+}
+
+func TestAudioDecoderRestartRejectsDifferentSource(t *testing.T) {
+	first := stereoFixture(t, 12000, 0, func(v int16) int16 { return v })
+	decoder, err := OpenAudio(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer decoder.Close()
+	if err := decoder.restart(); err != nil {
+		t.Fatalf("restarting the same source: %v", err)
+	}
+	second := stereoFixture(t, 12000, 100, func(v int16) int16 { return -v })
+	decoder.path = second
+	if err := decoder.restart(); err == nil {
+		t.Fatal("restart accepted a different source with the same media clock")
+	}
+}
+
 func toneFixture(t *testing.T) string {
 	return stereoFixture(t, 12000, 0, func(int16) int16 { return 0 })
 }

@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"io"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 
 	"silencecut/internal/media"
@@ -183,7 +185,7 @@ func TestPreviewReadsEveryResampledSample(t *testing.T) {
 	}
 	source := filepath.Join(t.TempDir(), "tail.flac")
 	out, err := exec.Command(ffmpeg, "-v", "error", "-f", "lavfi", "-i",
-		"anoisesrc=color=pink:sample_rate=48000:duration=1:amplitude=0.2,pan=5.1|c0=c0|c1=c0|c2=c0|c3=c0|c4=c0|c5=c0",
+		"aevalsrc=0.2*sin(2*PI*440*t)*gte(t\\,0.9):s=48000:d=1,pan=5.1|c0=c0|c1=c0|c2=c0|c3=c0|c4=c0|c5=c0",
 		source).CombinedOutput()
 	if err != nil {
 		t.Fatalf("fixture: %v\n%s", err, out)
@@ -193,22 +195,15 @@ func TestPreviewReadsEveryResampledSample(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer decoder.Close()
-	want := decoder.Len()
-	channels := int64(decoder.Channels())
-	buf := make([]float32, 4096)
-	var got int64
-	for {
-		n, err := decoder.Read(buf)
-		got += int64(n) / channels
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
+	pcm := readAllAudio(t, decoder)
+	reference := referenceAudio(t, ffmpeg, source, decoder.SampleRate(), decoder.Channels())
+	if got, want := len(pcm), len(reference); got != want {
+		t.Fatalf("decoded %d float samples, ffmpeg reference has %d", got, want)
 	}
-	if got != want {
-		t.Fatalf("decoded %d frames, want %d", got, want)
+	appRMS := audioRMS(pcm, decoder.SampleRate(), decoder.Channels(), .9, .1)
+	referenceRMS := audioRMS(reference, decoder.SampleRate(), decoder.Channels(), .9, .1)
+	if appRMS < .05 || math.Abs(appRMS-referenceRMS) > referenceRMS*.1 {
+		t.Fatalf("tail RMS %.4f, ffmpeg reference %.4f", appRMS, referenceRMS)
 	}
 }
 
@@ -223,12 +218,17 @@ func TestPreviewReadsDynamicRateSwitch(t *testing.T) {
 	source := filepath.Join(dir, "switch.ts")
 	for _, part := range []struct {
 		path, audio string
+		offset      string
 	}{
-		{first, "sine=frequency=440:sample_rate=44100:duration=1"},
-		{second, "sine=frequency=660:sample_rate=48000:duration=1"},
+		{first, "sine=frequency=440:sample_rate=44100:duration=1", ""},
+		{second, "sine=frequency=660:sample_rate=48000:duration=1", "1.02"},
 	} {
-		out, err := exec.Command(ffmpeg, "-v", "error", "-f", "lavfi", "-i", part.audio,
-			"-c:a", "ac3", "-b:a", "128k", "-f", "mpegts", part.path).CombinedOutput()
+		args := []string{"-v", "error", "-f", "lavfi", "-i", part.audio}
+		if part.offset != "" {
+			args = append(args, "-output_ts_offset", part.offset)
+		}
+		args = append(args, "-c:a", "ac3", "-b:a", "128k", "-f", "mpegts", part.path)
+		out, err := exec.Command(ffmpeg, args...).CombinedOutput()
 		if err != nil {
 			t.Fatalf("fixture: %v\n%s", err, out)
 		}
@@ -258,23 +258,105 @@ func TestPreviewReadsDynamicRateSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer decoder.Close()
-	want := decoder.Len()
-	channels := int64(decoder.Channels())
+	pcm := readAllAudio(t, decoder)
+	reference := referenceAudio(t, ffmpeg, source, decoder.SampleRate(), decoder.Channels())
+	appFrames := int64(len(pcm) / decoder.Channels())
+	referenceFrames := int64(len(reference) / decoder.Channels())
+	if difference := max(appFrames, referenceFrames) - min(appFrames, referenceFrames); difference > int64(decoder.SampleRate()/30) {
+		t.Fatalf("decoded %d frames at %d Hz, ffmpeg reference has %d",
+			appFrames, decoder.SampleRate(), referenceFrames)
+	}
+	for _, segment := range []struct {
+		name               string
+		start, duration    float64
+		frequency, otherHz float64
+	}{
+		{"first rate", .35, .25, 440, 660},
+		{"second rate", 1.35, .25, 660, 440},
+		{"second rate tail", 1.9, .1, 660, 440},
+		{"final samples", 1.98, .02, 660, 440},
+	} {
+		t.Run(segment.name, func(t *testing.T) {
+			appContrast := toneContrast(pcm, decoder.SampleRate(), decoder.Channels(),
+				segment.start, segment.duration, segment.frequency, segment.otherHz)
+			referenceContrast := toneContrast(reference, decoder.SampleRate(), decoder.Channels(),
+				segment.start, segment.duration, segment.frequency, segment.otherHz)
+			if appContrast < 20 || referenceContrast < 20 {
+				t.Fatalf("tone contrast %.1f, ffmpeg reference %.1f", appContrast, referenceContrast)
+			}
+			appRMS := audioRMS(pcm, decoder.SampleRate(), decoder.Channels(), segment.start, segment.duration)
+			referenceRMS := audioRMS(reference, decoder.SampleRate(), decoder.Channels(), segment.start, segment.duration)
+			if math.Abs(appRMS-referenceRMS) > referenceRMS*.1 {
+				t.Fatalf("RMS %.4f, ffmpeg reference %.4f", appRMS, referenceRMS)
+			}
+		})
+	}
+}
+
+func readAllAudio(t *testing.T, decoder *media.AudioDecoder) []float32 {
+	t.Helper()
+	var result []float32
 	buf := make([]float32, 4096)
-	var got int64
 	for {
 		n, err := decoder.Read(buf)
-		got += int64(n) / channels
+		result = append(result, buf[:n]...)
 		if err == io.EOF {
-			break
+			return result
 		}
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	if got != want {
-		t.Fatalf("decoded %d frames across sample-rate switch, want %d", got, want)
+}
+
+func referenceAudio(t *testing.T, ffmpeg, source string, rate, channels int) []float32 {
+	t.Helper()
+	out, err := exec.Command(ffmpeg, "-v", "error", "-i", source, "-map", "0:a:0",
+		"-ac", strconv.Itoa(channels), "-ar", strconv.Itoa(rate), "-f", "f32le", "-").Output()
+	if err != nil {
+		t.Fatalf("ffmpeg reference decode: %v", err)
 	}
+	if len(out)%4 != 0 {
+		t.Fatalf("ffmpeg reference returned %d bytes", len(out))
+	}
+	pcm := make([]float32, len(out)/4)
+	for i := range pcm {
+		pcm[i] = math.Float32frombits(binary.LittleEndian.Uint32(out[i*4:]))
+	}
+	return pcm
+}
+
+func audioRMS(pcm []float32, rate, channels int, start, duration float64) float64 {
+	from := max(0, min(len(pcm)/channels, int(math.Round(start*float64(rate)))))
+	to := max(from, min(len(pcm)/channels, int(math.Round((start+duration)*float64(rate)))))
+	var energy float64
+	for _, sample := range pcm[from*channels : to*channels] {
+		energy += float64(sample) * float64(sample)
+	}
+	if to == from {
+		return 0
+	}
+	return math.Sqrt(energy / float64((to-from)*channels))
+}
+
+func toneContrast(pcm []float32, rate, channels int, start, duration, frequency, other float64) float64 {
+	return tonePower(pcm, rate, channels, start, duration, frequency) /
+		max(1e-12, tonePower(pcm, rate, channels, start, duration, other))
+}
+
+func tonePower(pcm []float32, rate, channels int, start, duration, frequency float64) float64 {
+	from := max(0, min(len(pcm)/channels, int(math.Round(start*float64(rate)))))
+	to := max(from, min(len(pcm)/channels, int(math.Round((start+duration)*float64(rate)))))
+	var real, imaginary float64
+	for frame := from; frame < to; frame++ {
+		phase := 2 * math.Pi * frequency * float64(frame-from) / float64(rate)
+		for channel := 0; channel < channels; channel++ {
+			sample := float64(pcm[frame*channels+channel])
+			real += sample * math.Cos(phase)
+			imaginary -= sample * math.Sin(phase)
+		}
+	}
+	return real*real + imaginary*imaginary
 }
 
 func TestAudioDecoderHonorsCanceledContext(t *testing.T) {
