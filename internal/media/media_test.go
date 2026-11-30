@@ -60,6 +60,46 @@ func TestExportRetryPolicy(t *testing.T) {
 	}
 }
 
+func TestExportSourceIdentityRejectsReplacement(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "source.wav")
+	if err := os.WriteFile(path, []byte("first"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := newSourceIdentity(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := identity.verify(path); err != nil {
+		t.Fatal(err)
+	}
+	replacement := path + ".new"
+	if err := os.WriteFile(replacement, []byte("other"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := identity.verify(path); err == nil {
+		t.Fatal("replacement source was accepted after a retry")
+	}
+}
+
+func TestExportRetryRequiresMatchingMediaClock(t *testing.T) {
+	base := Info{Duration: 2 * timeline.Second, Rate: 48000, Channels: 2, Video: true, Width: 1920, Height: 1080}
+	retry := base
+	retry.hardwareDecoder = !base.hardwareDecoder
+	if !sameMediaClock(base, retry) {
+		t.Fatal("hardware decoder selection changed the media clock")
+	}
+	retry.Channels = 1
+	if sameMediaClock(base, retry) {
+		t.Fatal("channel change was accepted on retry")
+	}
+}
+
 func toneFixture(t *testing.T) string {
 	return stereoFixture(t, 12000, 0, func(int16) int16 { return 0 })
 }

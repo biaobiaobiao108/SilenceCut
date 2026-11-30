@@ -34,6 +34,37 @@ type Progress func(float64)
 
 var ffmpegDebug = os.Getenv("SILENCECUT_FFMPEG_DEBUG") == "1"
 
+type sourceIdentity struct {
+	file os.FileInfo
+}
+
+func newSourceIdentity(path string) (sourceIdentity, error) {
+	file, err := os.Stat(path)
+	if err != nil {
+		return sourceIdentity{}, err
+	}
+	if !file.Mode().IsRegular() {
+		return sourceIdentity{}, errors.New("请选择本地音视频文件")
+	}
+	return sourceIdentity{file: file}, nil
+}
+
+func (s sourceIdentity) verify(path string) error {
+	file, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if s.file == nil || !os.SameFile(s.file, file) || s.file.Size() != file.Size() || !s.file.ModTime().Equal(file.ModTime()) {
+		return errors.New("素材在导出期间已改变，请重新过滤")
+	}
+	return nil
+}
+
+func sameMediaClock(a, b Info) bool {
+	return a.Duration == b.Duration && a.Rate == b.Rate && a.Channels == b.Channels &&
+		a.Video == b.Video && a.Width == b.Width && a.Height == b.Height
+}
+
 func init() {
 	level := C.int(C.AV_LOG_ERROR)
 	if ffmpegDebug {
@@ -182,6 +213,10 @@ func export(ctx context.Context, source, dir, base string, spans []timeline.Span
 	if len(spans) == 0 {
 		return "", errors.New("没有要导出的区间")
 	}
+	identity, err := newSourceIdentity(source)
+	if err != nil {
+		return "", err
+	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	mode := C.int(C.CUT_DIRECT)
@@ -193,6 +228,9 @@ func export(ctx context.Context, source, dir, base string, spans []timeline.Span
 		return "", err
 	}
 	defer func() { C.cut_close(in) }()
+	if err := identity.verify(source); err != nil {
+		return "", err
+	}
 	var previous int64
 	audioRanges := make([]outputSpan, 0, len(spans))
 	videoRanges := make([]outputSpan, 0, len(spans))
@@ -256,13 +294,29 @@ func export(ctx context.Context, source, dir, base string, spans []timeline.Span
 			fmt.Fprintf(os.Stderr, "SilenceCut export retry: mode=%d indexed-seek=%t cause=%v\n", mode, skipGaps, cause)
 		}
 		var retryInfo Info
+		if err := identity.verify(source); err != nil {
+			return "", err
+		}
 		in, retryInfo, err = open(ctx, source, mode, token)
 		if err != nil {
 			return "", err
 		}
+		if err := identity.verify(source); err != nil {
+			C.cut_close(in)
+			in = nil
+			return "", err
+		}
+		if !sameMediaClock(info, retryInfo) {
+			C.cut_close(in)
+			in = nil
+			return "", errors.New("素材在导出重试前已改变，请重新过滤")
+		}
 		info.hardwareDecoder = retryInfo.hardwareDecoder
 	}
 	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if err := identity.verify(source); err != nil {
 		return "", err
 	}
 	for index := 1; ; index++ {
