@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sync"
 	"sync/atomic"
 	"unsafe"
 
@@ -19,6 +20,9 @@ import (
 // serializes Read, SetPosition and Close.
 type AudioDecoder struct {
 	path             string
+	ctx              context.Context
+	cancel           *C.CutCancel
+	release          func()
 	in               *C.CutInput
 	info             Info
 	length, position int64
@@ -26,18 +30,35 @@ type AudioDecoder struct {
 	frame            C.CutFrame
 	eof, seeking     bool
 	issue            atomic.Pointer[error]
+	mu               sync.Mutex
+	cancelOnce       sync.Once
+	closeOnce        sync.Once
+	closed           bool
+	done             chan struct{}
 }
 
 func OpenAudio(path string) (*AudioDecoder, error) {
-	in, info, err := openAudioInput(path)
+	return OpenAudioContext(context.Background(), path)
+}
+
+func OpenAudioContext(ctx context.Context, path string) (*AudioDecoder, error) {
+	token, release, err := mediaCancellation(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return &AudioDecoder{path: path, in: in, info: info, length: sampleIndex(info.Duration, info.Rate)}, nil
+	in, info, err := openAudioInput(ctx, path, token)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	return &AudioDecoder{
+		path: path, ctx: ctx, cancel: token, release: release, in: in, info: info,
+		length: sampleIndex(info.Duration, info.Rate), done: make(chan struct{}),
+	}, nil
 }
 
-func openAudioInput(path string) (*C.CutInput, Info, error) {
-	in, info, err := open(context.Background(), path, C.CUT_AUDIO_ONLY, nil)
+func openAudioInput(ctx context.Context, path string, token *C.CutCancel) (*C.CutInput, Info, error) {
+	in, info, err := open(ctx, path, C.CUT_AUDIO_ONLY, token)
 	if err == nil && info.Channels > 2 {
 		// Mygo's mixer takes up to two channels. Mix surround channels
 		// before handing it PCM so center-channel dialogue remains audible.
@@ -57,19 +78,44 @@ func (d *AudioDecoder) Err() error {
 	return nil
 }
 
+func (d *AudioDecoder) Done() <-chan struct{} { return d.done }
+
 func (d *AudioDecoder) SetPosition(frame int64) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return io.ErrClosedPipe
+	}
 	d.position = min(d.length, max(0, frame))
 	return nil
 }
 
 func (d *AudioDecoder) Close() error {
-	C.cut_close(d.in)
-	d.in = nil
+	d.cancelOnce.Do(func() {
+		if d.cancel != nil {
+			C.cut_cancel_set(d.cancel)
+		}
+	})
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return nil
+	}
+	d.closed = true
+	if d.in != nil {
+		C.cut_close(d.in)
+		d.in = nil
+	}
+	if d.release != nil {
+		d.release()
+		d.release = nil
+	}
+	d.closeOnce.Do(func() { close(d.done) })
 	return nil
 }
 
 func (d *AudioDecoder) restart() error {
-	in, info, err := openAudioInput(d.path)
+	in, info, err := openAudioInput(d.ctx, d.path, d.cancel)
 	if err != nil {
 		return err
 	}
@@ -85,8 +131,17 @@ func (d *AudioDecoder) restart() error {
 }
 
 func (d *AudioDecoder) Read(buf []float32) (int, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return 0, io.ErrClosedPipe
+	}
 	if d.in == nil {
 		return 0, io.ErrClosedPipe
+	}
+	if err := d.ctx.Err(); err != nil {
+		d.issue.Store(&err)
+		return 0, err
 	}
 	if d.position >= d.length {
 		return 0, io.EOF
@@ -110,6 +165,9 @@ func (d *AudioDecoder) Read(buf []float32) (int, error) {
 	for remaining > 0 {
 		if !d.eof && d.position >= d.end {
 			if err := d.nextFrame(); err != nil {
+				if ctxErr := d.ctx.Err(); ctxErr != nil {
+					err = ctxErr
+				}
 				d.issue.Store(&err)
 				return written, err
 			}

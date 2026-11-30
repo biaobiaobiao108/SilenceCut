@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"slices"
 	"time"
 
@@ -16,45 +17,77 @@ type previewState struct {
 	player                    player
 	video                     *ui.VideoPlayer
 	previewIssue              string
+	previewCancel             context.CancelFunc
+	previewLoading            bool
+	playAfterPreview          bool
 	previewSince, videoSeekAt time.Time
 	wasPlaying                bool
 }
 
 func (a *app) closePreview() {
+	if a.previewCancel != nil {
+		a.previewCancel()
+		a.previewCancel = nil
+	}
 	a.previewSeq++
 	if a.player != nil {
 		a.player.Close()
 	}
 	a.player, a.video, a.previewIssue = nil, nil, ""
+	a.previewLoading, a.playAfterPreview = false, false
 	a.previewSince, a.videoSeekAt = time.Time{}, time.Time{}
 	a.wasPlaying = false
 }
 
 func (a *app) openPreview(item *asset) {
-	if item.offline {
-		return
-	}
-	if item.info.Video {
-		p, err := video.Open(item.path)
-		if err != nil {
-			a.previewIssue = err.Error()
-			return
-		}
-		p.Pause()
-		a.player, a.video, a.previewSince = p, p, time.Now()
+	if item == nil || item.offline {
 		return
 	}
 	var clips []timeline.Clip
 	if !a.originalPreview {
-		clips = item.history.Clips
+		clips = slices.Clone(item.history.Clips)
 	}
-	p, err := openAudioPreview(item.path, clips)
-	if err != nil {
-		a.previewIssue = err.Error()
-		return
-	}
-	a.player = p
-	a.seek(a.position)
+	path, videoMode := item.path, item.info.Video
+	a.closePreview()
+	seq := a.previewSeq
+	ctx, cancel := context.WithCancel(context.Background())
+	a.previewCancel, a.previewLoading = cancel, true
+	a.async(func() {
+		var p player
+		var videoPlayer *ui.VideoPlayer
+		var err error
+		if videoMode {
+			videoPlayer, err = video.Open(path)
+			p = videoPlayer
+		} else {
+			p, err = openAudioPreviewContext(ctx, path, clips)
+		}
+		apply := func() {
+			if a.closing || seq != a.previewSeq {
+				if p != nil {
+					p.Close()
+				}
+				return
+			}
+			a.previewCancel, a.previewLoading = nil, false
+			if err != nil {
+				a.previewIssue = err.Error()
+				return
+			}
+			a.player, a.video = p, videoPlayer
+			if videoPlayer != nil {
+				videoPlayer.Pause()
+				a.previewSince = time.Now()
+			} else {
+				a.seek(a.position)
+			}
+		}
+		if a.win == nil {
+			apply()
+		} else {
+			a.win.Update(apply)
+		}
+	})
 }
 
 func (a *app) seek(position int64) {
@@ -115,14 +148,49 @@ func (a *app) prepareAudioPlayback(clips []timeline.Clip) bool {
 	if a.originalPreview {
 		clips = nil
 	}
-	p, err := openAudioPreview(a.selected.path, clips)
-	if err != nil {
-		a.status = "无法开始试听 · " + err.Error()
-		return false
+	a.startAudioPreview(clips, true)
+	return false
+}
+
+func (a *app) startAudioPreview(clips []timeline.Clip, playAfterLoad bool) {
+	item := a.selected
+	if item == nil || item.offline {
+		return
 	}
-	a.player.Close()
-	a.player = p
-	return true
+	clips = slices.Clone(clips)
+	a.closePreview()
+	seq := a.previewSeq
+	ctx, cancel := context.WithCancel(context.Background())
+	a.previewCancel, a.previewLoading, a.playAfterPreview = cancel, true, playAfterLoad
+	path := item.path
+	a.async(func() {
+		p, err := openAudioPreviewContext(ctx, path, clips)
+		apply := func() {
+			if a.closing || seq != a.previewSeq {
+				if p != nil {
+					p.Close()
+				}
+				return
+			}
+			a.previewCancel, a.previewLoading = nil, false
+			if err != nil {
+				a.playAfterPreview = false
+				a.status = "无法开始试听 · " + err.Error()
+				return
+			}
+			a.player, a.video = p, nil
+			a.seek(a.position)
+			if a.playAfterPreview {
+				a.playAfterPreview = false
+				a.togglePlay()
+			}
+		}
+		if a.win == nil {
+			apply()
+		} else {
+			a.win.Update(apply)
+		}
+	})
 }
 
 func (a *app) setPreviewMode(original bool) {

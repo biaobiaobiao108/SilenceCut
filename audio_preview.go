@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"io"
 	"math"
 	"sort"
@@ -104,9 +105,21 @@ func (d *auditionDecoder) Read(buf []float32) (int, error) {
 type audioPreview struct {
 	*audio.Player
 	decoder *media.AudioDecoder
+	cancel  context.CancelFunc
 }
 
 func (p *audioPreview) Err() error { return p.decoder.Err() }
+
+func (p *audioPreview) Close() {
+	if p.cancel != nil {
+		p.cancel()
+	}
+	p.Player.Close()
+	select {
+	case <-p.decoder.Done():
+	case <-time.After(2 * time.Second):
+	}
+}
 
 type auditionPlayer struct {
 	*audioPreview
@@ -116,15 +129,21 @@ type auditionPlayer struct {
 }
 
 func openAudioPreview(path string, clips []timeline.Clip) (player, error) {
-	raw, err := media.OpenAudio(path)
+	return openAudioPreviewContext(context.Background(), path, clips)
+}
+
+func openAudioPreviewContext(ctx context.Context, path string, clips []timeline.Clip) (player, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	raw, err := media.OpenAudioContext(ctx, path)
 	if err != nil {
+		cancel()
 		return nil, err
 	}
 	if clips == nil {
-		return &audioPreview{audio.NewPlayer(raw), raw}, nil
+		return &audioPreview{audio.NewPlayer(raw), raw, cancel}, nil
 	}
 	d := newAuditionDecoder(raw, raw, clips)
-	return &auditionPlayer{&audioPreview{audio.NewPlayer(d), raw}, d.spans, int64(raw.SampleRate()), clips}, nil
+	return &auditionPlayer{&audioPreview{audio.NewPlayer(d), raw, cancel}, d.spans, int64(raw.SampleRate()), clips}, nil
 }
 
 func (p *auditionPlayer) Position() time.Duration {

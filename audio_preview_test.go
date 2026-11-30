@@ -175,6 +175,15 @@ func TestPreviewDownmixesCenterChannel(t *testing.T) {
 	}
 }
 
+func TestAudioDecoderHonorsCanceledContext(t *testing.T) {
+	source := selectionExportFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if decoder, err := media.OpenAudioContext(ctx, source); err != context.Canceled || decoder != nil {
+		t.Fatalf("open canceled audio = %v, %v", decoder, err)
+	}
+}
+
 func TestOpenPreviewMatchesPreviewMode(t *testing.T) {
 	source := selectionExportFixture(t)
 	clips := []timeline.Clip{
@@ -189,6 +198,7 @@ func TestOpenPreviewMatchesPreviewMode(t *testing.T) {
 
 	a := &app{selected: item}
 	a.openPreview(item)
+	a.workers.Wait()
 	if a.player == nil {
 		t.Fatalf("expected preview player, got error %q", a.previewIssue)
 	}
@@ -204,6 +214,7 @@ func TestOpenPreviewMatchesPreviewMode(t *testing.T) {
 
 	a.originalPreview = true
 	a.openPreview(item)
+	a.workers.Wait()
 	if a.player == nil {
 		t.Fatalf("expected original preview player, got error %q", a.previewIssue)
 	}
