@@ -25,7 +25,6 @@ const (
 	surfaceRadius    = 12
 	overlayRadius    = 16
 	topBarHeight     = 46
-	wideWorkspace    = 1120
 	hoverDuration    = 100 * time.Millisecond
 	switchDuration   = 160 * time.Millisecond
 	revealDuration   = 180 * time.Millisecond
@@ -68,11 +67,6 @@ var appTheme = func() *ui.Theme {
 
 func (a *app) view(c *ui.Context) {
 	c.SetTheme(appTheme)
-	width, _ := c.Size()
-	narrow := width < wideWorkspace
-	if !narrow {
-		a.settingsOpen = false
-	}
 	if a.waveDrag.kind != waveIdle && c.Shortcut(0, ui.KeyEscape) {
 		a.cancelWave()
 	}
@@ -109,8 +103,8 @@ func (a *app) view(c *ui.Context) {
 		}
 	}
 	root.Children(func() {
-		a.workspace(c, narrow, dragging && !a.busy())
-		a.toolbar(c, narrow)
+		a.workspace(c, dragging && !a.busy())
+		a.toolbar(c)
 		if dragging && !a.busy() {
 			a.dropOverlay(c)
 		}
@@ -118,28 +112,16 @@ func (a *app) view(c *ui.Context) {
 	a.confirmRefilter(c)
 }
 
-func (a *app) workspace(c *ui.Context, narrow, dragging bool) {
+func (a *app) workspace(c *ui.Context, dragging bool) {
 	ui.Row(c.Key("workspace-body")).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
 		a.library(c, dragging)
 		ui.Divider(c)
 		a.editor(c, dragging)
-		if !narrow {
-			ui.Divider(c)
-			panel := ui.Column(c.Key("settings")).Shrink(0).MinHeight(0).Width(settingsWidth)
-			if !c.Preferences().ReduceMotion {
-				panel.Transition(ui.ElementTransition{Duration: revealDuration, Width: true, Position: true})
-			}
-			a.controls(c, panel, settingsWidth, topBarHeight+4)
-		}
 	})
 }
 
-func (a *app) toolbar(c *ui.Context, narrow bool) {
+func (a *app) toolbar(c *ui.Context) {
 	bar := c.TitleBar()
-	exportButton := func() {
-		exportAction(c.Key("export-media"), !a.busy() && a.canExport(), a.chooseExport).
-			Label("导出合并媒体").Description("每个素材导出一个文件，只拼接保留片段")
-	}
 	topbar := ui.Row(c.Key("topbar")).Absolute().Top(0).Left(0).Right(0).Height(topBarHeight).
 		AlignItems(ui.Stretch).DragWindow()
 	topbar.Children(func() {
@@ -151,12 +133,8 @@ func (a *app) toolbar(c *ui.Context, narrow bool) {
 				ui.Text(c, "未保存").FontSize(11).TextColor(subtle).Shrink(0)
 			}
 		})
-		right := float32(workspaceInset) + bar.Right
-		if !narrow {
-			right = railInset
-		}
 		ui.Row(c.Key("topbar-command")).Grow(1).MinWidth(0).Height(topBarHeight).
-			Padding(0, right, 0, railInset).Gap(8).AlignItems(ui.Center).Children(func() {
+			Padding(0, float32(workspaceInset)+bar.Right, 0, railInset).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Row(c).Gap(1).Shrink(0).Children(func() {
 				iconButton(c.Key("project-open"), iconOpen, "打开项目", !a.busy(), false, a.chooseOpenProject)
 				save := iconButton(c.Key("project-save"), iconSave, "保存项目",
@@ -171,33 +149,26 @@ func (a *app) toolbar(c *ui.Context, narrow bool) {
 				})
 			})
 			ui.Spacer(c)
-			if narrow {
-				button := iconButton(c.Key("settings-button"), iconSliders, "过滤设置", true, a.settingsOpen,
-					func() { a.settingsOpen = !a.settingsOpen }).AccessSelected(a.settingsOpen)
-				if a.settingsOpen {
-					button.Background(raised)
-				}
-				button.HasPopup(ui.PopupDialog).Expanded(a.settingsOpen)
-				open := a.settingsOpen
-				ui.Overlay(c, func() {}) // Keep the overlay parent alive for the exit animation.
-				ui.PopoverBase(c.Key("settings-popover"), button, &a.settingsOpen, func(panel ui.Element) {
-					panel.AttachTo(button, ui.AnchorBottomEnd, ui.AnchorTopEnd).Width(settingsWidth).
-						Radius(surfaceRadius).BorderColor(border).BorderWidth(1).Focusable().AutoFocus().Label("过滤设置").
-						Transition(reveal(c, &ui.Motion{Y: -4, Flip: true}, true))
-					a.controls(c, panel, settingsWidth, railInset)
-				})
-				if open && !a.settingsOpen {
-					button.Focus()
-				}
+			button := iconButton(c.Key("settings-button"), iconSliders, "过滤设置", true, a.settingsOpen,
+				func() { a.settingsOpen = !a.settingsOpen }).AccessSelected(a.settingsOpen)
+			if a.settingsOpen {
+				button.Background(raised)
 			}
-			if narrow {
-				exportButton()
+			button.HasPopup(ui.PopupDialog).Expanded(a.settingsOpen)
+			open := a.settingsOpen
+			ui.Overlay(c, func() {}) // Keep the overlay parent alive for the exit animation.
+			ui.PopoverBase(c.Key("settings-popover"), button, &a.settingsOpen, func(panel ui.Element) {
+				panel.AttachTo(button, ui.AnchorBottomEnd, ui.AnchorTopEnd).Width(settingsWidth).
+					Radius(surfaceRadius).BorderColor(border).BorderWidth(1).Focusable().AutoFocus().Label("过滤设置").
+					Transition(reveal(c, &ui.Motion{Y: -4, Flip: true}, true))
+				a.controls(c, panel)
+			})
+			if open && !a.settingsOpen {
+				button.Focus()
 			}
+			exportAction(c.Key("export-media"), !a.busy() && a.canExport(), a.chooseExport).
+				Label("导出合并媒体").Description("每个素材导出一个文件，只拼接保留片段")
 		})
-		if !narrow {
-			ui.Row(c.Key("topbar-inspector")).Width(settingsWidth+1).Shrink(0).Height(topBarHeight).
-				Padding(0, railInset, 0, railInset).AlignItems(ui.Center).Children(exportButton)
-		}
 	})
 }
 
@@ -447,10 +418,10 @@ func (a *app) previewTick(c *ui.Context) {
 	}
 }
 
-func (a *app) controls(c *ui.Context, panel ui.Element, width, top float32) {
+func (a *app) controls(c *ui.Context, panel ui.Element) {
 	item, busy := a.selected, a.busy()
 	enabled := item != nil && !busy
-	panel.Width(width).MinHeight(0).Padding(top, railInset, railInset, railInset).Gap(sectionGap).
+	panel.MinHeight(0).Padding(railInset).Gap(sectionGap).
 		Background(surface).Children(func() {
 		ui.Row(c).Height(34).AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.Icon(c, iconSliders).Size(17, 17).TextColor(subtle)

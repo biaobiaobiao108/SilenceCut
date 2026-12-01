@@ -245,11 +245,10 @@ func TestWorkspaceLayoutAndEdits(t *testing.T) {
 			item.waveform = timeline.BuildWaveform(item.peaks)
 			a.assets, a.selected = []*asset{item}, item
 			view.Frame()
-			settings := "重新过滤"
-			if size[0] < wideWorkspace {
-				settings = "过滤设置"
+			if _, open := view.Find("重新过滤"); open {
+				t.Fatal("filter settings are visible by default")
 			}
-			for _, label := range []string{"打开项目", "保存项目", "导出合并媒体", settings, "音频波形和播放位置", "移除", "撤销"} {
+			for _, label := range []string{"打开项目", "保存项目", "导出合并媒体", "过滤设置", "音频波形和播放位置", "移除", "撤销"} {
 				r, ok := view.Find(label)
 				if !ok || r.X < 0 || r.Y < 0 || r.W <= 0 || r.H <= 0 ||
 					r.X+r.W > float32(size[0]) || r.Y+r.H > float32(size[1]) {
@@ -260,6 +259,9 @@ func TestWorkspaceLayoutAndEdits(t *testing.T) {
 				saveView(t, view, filepath.Join(folder, fmt.Sprintf("workspace-%d.png", size[0])))
 			}
 			wave, _ := view.Find("音频波形和播放位置")
+			if wave.X != sideWidth+1+workspaceInset || wave.X+wave.W != float32(size[0]-workspaceInset) {
+				t.Fatalf("waveform does not span the editor column: %+v", wave)
+			}
 			view.ClickAt(wave.X+wave.W/4, wave.Y+wave.H/2)
 			if a.position < timeline.Second || a.position > 1500000 {
 				t.Fatalf("waveform click sought to %d", a.position)
@@ -271,14 +273,12 @@ func TestWorkspaceLayoutAndEdits(t *testing.T) {
 				t.Fatalf("undo: %v, %+v", err, item.history)
 			}
 			view.SetScale(2)
-			if size[0] < wideWorkspace {
-				if err := view.Click("过滤设置"); err != nil {
-					t.Fatal(err)
-				}
-				view.Advance(revealDuration + 20*time.Millisecond)
-				if folder := os.Getenv("SILENCECUT_TEST_CAPTURE"); folder != "" {
-					saveView(t, view, filepath.Join(folder, fmt.Sprintf("settings-%d.png", size[0])))
-				}
+			if err := view.Click("过滤设置"); err != nil {
+				t.Fatal(err)
+			}
+			view.Advance(revealDuration + 20*time.Millisecond)
+			if folder := os.Getenv("SILENCECUT_TEST_CAPTURE"); folder != "" {
+				saveView(t, view, filepath.Join(folder, fmt.Sprintf("settings-%d.png", size[0])))
 			}
 			if err := view.Click("自定义"); err != nil {
 				t.Fatal(err)
@@ -293,11 +293,9 @@ func TestWorkspaceLayoutAndEdits(t *testing.T) {
 			if folder := os.Getenv("SILENCECUT_TEST_CAPTURE"); folder != "" {
 				saveView(t, view, filepath.Join(folder, fmt.Sprintf("pending-%d.png", size[0])))
 			}
-			if size[0] < wideWorkspace {
-				view.Key(0, ui.KeyEscape)
-				if _, open := view.Find("应用设置"); open || !view.Focused("过滤设置") {
-					t.Fatal("closing settings must return focus to the trigger")
-				}
+			view.Key(0, ui.KeyEscape)
+			if _, open := view.Find("应用设置"); open || !view.Focused("过滤设置") {
+				t.Fatal("closing settings must return focus to the trigger")
 			}
 			if err := view.Click("原始"); err != nil || !a.originalPreview {
 				t.Fatalf("original view action: %v", err)
@@ -351,7 +349,7 @@ func TestTopbarClearsNativeWindowControls(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			view.SetTitleBar(tc.bar)
 			view.Frame()
-			for _, label := range []string{"打开项目", "保存项目", "导出合并媒体"} {
+			for _, label := range []string{"打开项目", "保存项目", "过滤设置", "导出合并媒体"} {
 				r, ok := view.Find(label)
 				if !ok || r.W <= 0 || r.H <= 0 {
 					t.Fatalf("%s is not visible: %+v", label, r)
@@ -392,8 +390,12 @@ func TestTopbarActionsStayInsidePanelColumns(t *testing.T) {
 		t.Fatalf("save menu = %q", view.Menu())
 	}
 	view.CloseMenu()
-	if r, ok := view.Find("导出合并媒体"); !ok || r.X < width-settingsWidth || r.X+r.W > width {
-		t.Fatalf("export button is not above the inspector column: %+v", r)
+	settings, ok := view.Find("过滤设置")
+	if !ok || settings.X < sideWidth+1 {
+		t.Fatalf("filter settings button is not inside the editor column: %+v", settings)
+	}
+	if r, ok := view.Find("导出合并媒体"); !ok || r.X != settings.X+settings.W+8 || r.X+r.W != width-workspaceInset {
+		t.Fatalf("export button is not aligned at the right of the toolbar: %+v", r)
 	}
 	a.projectPath = ""
 	view.Frame()
@@ -416,7 +418,7 @@ func TestEmptyTopbarOmitsAppName(t *testing.T) {
 	}
 }
 
-func TestInspectorPendingActionKeepsLayout(t *testing.T) {
+func TestSettingsPendingActionKeepsLayout(t *testing.T) {
 	settings, err := (filterOptions{preset: "慢"}).settings(-40)
 	if err != nil {
 		t.Fatal(err)
@@ -427,6 +429,10 @@ func TestInspectorPendingActionKeepsLayout(t *testing.T) {
 	}
 	a := &app{assets: []*asset{item}, selected: item, opts: filterOptions{preset: "慢"}}
 	view := ui.NewTester(a.view, 1180, 790)
+	if err := view.Click("过滤设置"); err != nil {
+		t.Fatal(err)
+	}
+	view.Advance(revealDuration + 20*time.Millisecond)
 	before, ok := view.Find("重新过滤")
 	if !ok {
 		t.Fatal("rerun action is missing")
@@ -807,18 +813,16 @@ func TestSettingsDraftAndRefilterConfirmation(t *testing.T) {
 		t.Fatal("expected only the invalid field's message")
 	}
 	selection := a.selection
-	view.SetSize(wideWorkspace, 690)
-	if _, ok := view.Find("应用设置"); !ok || a.settingsOpen || a.opts.before != "错" ||
-		a.position != 700_000 || a.selection != selection || a.viewLength != 2*timeline.Second {
-		t.Fatal("crossing the breakpoint changed the draft or editor state")
-	}
-	view.SetSize(wideWorkspace-1, 690)
-	if _, ok := view.Find("应用设置"); ok {
-		t.Fatal("settings rail was still present below the persistent breakpoint")
+	for _, width := range []int{1600, 930} {
+		view.SetSize(width, 690)
+		if _, ok := view.Find("应用设置"); !ok || !a.settingsOpen || !view.HasText("请输入 0 到 10 秒") ||
+			a.opts.before != "错" || a.position != 700_000 || a.selection != selection || a.viewLength != 2*timeline.Second {
+			t.Fatalf("resizing to %d changed the settings popup, draft, or editor state", width)
+		}
 	}
 	a.opts.before = "0.2"
 	first.history.Edit(timeline.Span{End: timeline.Second}, false)
-	click("过滤设置")
+	view.Frame()
 	click("应用到全部")
 	if !view.HasText("重新过滤会覆盖 1 个素材的手工编辑。") || len(a.refilter) != 2 {
 		t.Fatalf("incorrect scope for confirmation: %d affected, %d requested", a.refilterCount, len(a.refilter))
@@ -829,7 +833,7 @@ func TestSettingsDraftAndRefilterConfirmation(t *testing.T) {
 	}
 }
 
-func TestInvalidImportSettingsOpensInspector(t *testing.T) {
+func TestInvalidImportSettingsOpensPopover(t *testing.T) {
 	a := &app{opts: filterOptions{preset: "自定义", before: "0.10", after: "0.10"}}
 	view := ui.NewTester(a.view, 1180, 790)
 	a.add([]string{"sample.wav"})
