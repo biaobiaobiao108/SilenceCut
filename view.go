@@ -420,7 +420,9 @@ func (a *app) previewTick(c *ui.Context) {
 			}
 		} else if !a.previewSince.IsZero() {
 			a.previewSince = time.Time{}
-			if a.position > 0 {
+			if err := checkPreviewSource(a.selected.path, a.selected.file); err != nil {
+				issue = err.Error()
+			} else if a.position > 0 {
 				a.seek(a.position)
 			}
 		}

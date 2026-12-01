@@ -11,6 +11,9 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
 
 	"silencecut/internal/media"
 	"silencecut/internal/timeline"
@@ -370,12 +373,17 @@ func TestAudioDecoderHonorsCanceledContext(t *testing.T) {
 
 func TestOpenPreviewMatchesPreviewMode(t *testing.T) {
 	source := selectionExportFixture(t)
+	file, err := os.Stat(source)
+	if err != nil {
+		t.Fatal(err)
+	}
 	clips := []timeline.Clip{
 		{Span: timeline.Span{Start: 0, End: timeline.Second}, Keep: true},
 		{Span: timeline.Span{Start: timeline.Second, End: 2 * timeline.Second}, Keep: false},
 	}
 	item := &asset{
 		path:    source,
+		file:    file,
 		info:    media.Info{Duration: 2 * timeline.Second, Rate: 48000, Channels: 1},
 		history: timeline.History{Clips: clips},
 	}
@@ -407,4 +415,45 @@ func TestOpenPreviewMatchesPreviewMode(t *testing.T) {
 		t.Fatalf("original mode should open audioPreview directly, got %T", a.player)
 	}
 	a.closePreview()
+}
+
+func TestPreviewRejectsChangedSourceAndOffersRetry(t *testing.T) {
+	for _, name := range []string{"initial open", "mode switch", "play with existing preview"} {
+		t.Run(name, func(t *testing.T) {
+			path := selectionExportFixture(t)
+			item := &asset{path: path, name: filepath.Base(path)}
+			opts := defaultFilterOptions()
+			if err := item.filter(context.Background(), opts, func(float64) {}, nil); err != nil {
+				t.Fatal(err)
+			}
+			a := &app{assets: []*asset{item}, selected: item, opts: opts}
+			t.Cleanup(a.closePreview)
+			if name != "initial open" {
+				a.openPreview(item)
+				a.workers.Wait()
+				if a.player == nil {
+					t.Fatalf("cannot open preview: %s", a.previewIssue)
+				}
+			}
+			newer := item.file.ModTime().Add(time.Hour)
+			if err := os.Chtimes(path, newer, newer); err != nil {
+				t.Fatal(err)
+			}
+			if name == "initial open" {
+				a.openPreview(item)
+			} else {
+				if name == "mode switch" {
+					a.setPreviewMode(true)
+				}
+				a.togglePlay()
+			}
+			a.workers.Wait()
+			if a.player != nil || a.previewIssue != "素材已改变，请先重新过滤" {
+				t.Fatalf("expected changed source error, got player %T and issue %q", a.player, a.previewIssue)
+			}
+			if _, ok := ui.NewTester(a.view, 930, 690).Find("重试预览"); !ok {
+				t.Fatal("missing retry action")
+			}
+		})
+	}
 }

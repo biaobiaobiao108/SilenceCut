@@ -35,8 +35,12 @@ func moveProject(from, to string, flags uint32) error {
 	return windows.MoveFileEx(src, dst, flags)
 }
 
-func lockRecovery(f *os.File) error {
+func tryFileLock(f *os.File) error {
 	return windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &windows.Overlapped{})
+}
+
+func lockContended(err error) bool {
+	return errors.Is(err, windows.ERROR_LOCK_VIOLATION)
 }
 
 func lockProjectSave(path string) (*os.File, error) {

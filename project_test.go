@@ -401,7 +401,7 @@ func TestSameDirectoryProjectsCanSaveIndependently(t *testing.T) {
 }
 
 func TestRecoverySkipsActiveSessions(t *testing.T) {
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "config[work]")
 	first, previous, err := openRecoveryAt(dir)
 	if err != nil || len(previous) != 0 {
 		t.Fatalf("first launch: %v, %v", previous, err)
@@ -429,6 +429,47 @@ func TestRecoverySkipsActiveSessions(t *testing.T) {
 	doc, err := readProject(previous[0].snapshotPath())
 	if err != nil || doc.Project != state.projectPath {
 		t.Fatalf("stale snapshot was not readable: %+v, %v", doc, err)
+	}
+}
+
+func TestInstanceLock(t *testing.T) {
+	dir := t.TempDir()
+	first, err := lockInstanceAt(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	if second, err := lockInstanceAt(dir); !errors.Is(err, errInstanceRunning) {
+		if second != nil {
+			second.Close()
+		}
+		t.Fatalf("expected the second launch to be rejected, got %v", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	next, err := lockInstanceAt(dir)
+	if err != nil {
+		t.Fatalf("could not launch after the first instance closed: %v", err)
+	}
+	defer next.Close()
+}
+
+func TestRecoveryFindsSnapshotWithoutLockFile(t *testing.T) {
+	dir := t.TempDir()
+	snapshot := filepath.Join(dir, "session-legacy"+projectExt)
+	state := &app{opts: defaultFilterOptions()}
+	if err := writeProject(snapshot, state.recoverySnapshot()); err != nil {
+		t.Fatal(err)
+	}
+	current, previous, err := openRecoveryAt(dir)
+	defer current.close(true)
+	defer closeRecoveries(previous, true)
+	if err != nil || len(previous) != 1 || previous[0].snapshotPath() != snapshot {
+		t.Fatalf("expected the legacy snapshot to be recovered, got %v, %v", previous, err)
+	}
+	if _, err := readProject(snapshot); err != nil {
+		t.Fatal(err)
 	}
 }
 

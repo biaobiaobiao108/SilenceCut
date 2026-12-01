@@ -135,9 +135,23 @@ type app struct {
 }
 
 func main() {
+	config, err := os.UserConfigDir()
+	if err != nil {
+		log.Fatal(err)
+	}
+	config = filepath.Join(config, "SilenceCut")
+	instance, err := lockInstanceAt(config)
+	if errors.Is(err, errInstanceRunning) {
+		return
+	}
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer instance.Close()
+
 	opts := defaultFilterOptions()
 	state := &app{opts: opts, projectState: projectState{savedOpts: opts}}
-	recovery, previous, recoveryErr := openRecovery()
+	recovery, previous, recoveryErr := openRecoveryAt(filepath.Join(config, "Recovery"))
 	state.recovery = recovery
 	if recoveryErr != nil {
 		state.status = "无法启动项目恢复 · " + recoveryErr.Error()
@@ -187,7 +201,7 @@ func main() {
 			state.offerRecoveries(previous)
 		}
 	})
-	err := mygo.App.Run()
+	err = mygo.App.Run()
 	for _, item := range previous {
 		item.close(false)
 	}

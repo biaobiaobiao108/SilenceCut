@@ -19,9 +19,9 @@ func lockProjectSave(path string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := lockRecovery(f); err != nil {
+	if err := tryFileLock(f); err != nil {
 		f.Close()
-		if errors.Is(err, unix.EWOULDBLOCK) {
+		if lockContended(err) {
 			return nil, errProjectConflict
 		}
 		return nil, err
@@ -43,6 +43,10 @@ func lockProjectSave(path string) (*os.File, error) {
 	return f, nil
 }
 
-func lockRecovery(f *os.File) error {
+func tryFileLock(f *os.File) error {
 	return unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+}
+
+func lockContended(err error) bool {
+	return errors.Is(err, unix.EWOULDBLOCK)
 }

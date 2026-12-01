@@ -427,19 +427,11 @@ func (r *recoveryFile) clear() {
 	}
 }
 
-func openRecovery() (*recoveryFile, []*recoveryFile, error) {
-	config, err := os.UserConfigDir()
-	if err != nil {
-		return nil, nil, err
-	}
-	return openRecoveryAt(filepath.Join(config, "SilenceCut", "Recovery"))
-}
-
 func openRecoveryAt(dir string) (*recoveryFile, []*recoveryFile, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, nil, err
 	}
-	entries, err := filepath.Glob(filepath.Join(dir, "session-*"))
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -448,7 +440,11 @@ func openRecoveryAt(dir string) (*recoveryFile, []*recoveryFile, error) {
 		info os.FileInfo
 	}
 	var snapshots []candidate
-	for _, path := range entries {
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasPrefix(entry.Name(), "session-") {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
 		if strings.HasSuffix(path, projectExt) {
 			info, statErr := os.Stat(path)
 			if statErr == nil {
@@ -463,7 +459,7 @@ func openRecoveryAt(dir string) (*recoveryFile, []*recoveryFile, error) {
 		if openErr != nil {
 			continue
 		}
-		if lockRecovery(f) == nil {
+		if tryFileLock(f) == nil {
 			f.Close()
 			removeRecovery(path)
 		} else {
@@ -475,11 +471,12 @@ func openRecoveryAt(dir string) (*recoveryFile, []*recoveryFile, error) {
 	})
 	var previous []*recoveryFile
 	for _, snapshot := range snapshots {
-		f, err := os.OpenFile(strings.TrimSuffix(snapshot.path, projectExt), os.O_RDWR, 0600)
+		// Older builds could leave a valid snapshot after deleting its lock file.
+		f, err := os.OpenFile(strings.TrimSuffix(snapshot.path, projectExt), os.O_CREATE|os.O_RDWR, 0600)
 		if err != nil {
 			continue
 		}
-		if err := lockRecovery(f); err != nil {
+		if err := tryFileLock(f); err != nil {
 			f.Close()
 			continue
 		}
@@ -487,7 +484,7 @@ func openRecoveryAt(dir string) (*recoveryFile, []*recoveryFile, error) {
 	}
 	f, err := os.CreateTemp(dir, "session-*")
 	if err == nil {
-		err = lockRecovery(f)
+		err = tryFileLock(f)
 	}
 	if err != nil {
 		if f != nil {
