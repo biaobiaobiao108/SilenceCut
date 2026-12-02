@@ -30,12 +30,20 @@ const (
 )
 
 func Waveform(ctx context.Context, path string, progress Progress) (Info, []timeline.Peak, error) {
-	result, err := analyzeAudio(ctx, path, true, nil, progress, nil)
+	return WaveformChoice(ctx, path, progress, defaultAudioChoice)
+}
+
+func WaveformChoice(ctx context.Context, path string, progress Progress, audio AudioChoice) (Info, []timeline.Peak, error) {
+	result, err := analyzeAudio(ctx, path, true, nil, progress, nil, audio)
 	return result.Info, result.Peaks, err
 }
 
 func Detect(ctx context.Context, path string, settings timeline.Settings, progress Progress) ([]timeline.Clip, error) {
-	result, err := analyzeAudio(ctx, path, false, &settings, progress, nil)
+	return DetectChoice(ctx, path, settings, progress, defaultAudioChoice)
+}
+
+func DetectChoice(ctx context.Context, path string, settings timeline.Settings, progress Progress, audio AudioChoice) ([]timeline.Clip, error) {
+	result, err := analyzeAudio(ctx, path, false, &settings, progress, nil, audio)
 	return result.Clips, err
 }
 
@@ -43,17 +51,21 @@ func Detect(ctx context.Context, path string, settings timeline.Settings, progre
 // Pause presets derive their threshold from the completed waveform. On longer
 // jobs the optional preview receives an independent copy of the opening waveform.
 func AnalyzeAudio(ctx context.Context, path string, settings timeline.Settings, progress Progress, preview func(Info, []timeline.Peak)) (AudioAnalysis, error) {
-	return analyzeAudio(ctx, path, true, &settings, progress, preview)
+	return AnalyzeAudioChoice(ctx, path, settings, progress, preview, defaultAudioChoice)
 }
 
-func analyzeAudio(ctx context.Context, path string, waveform bool, settings *timeline.Settings, progress Progress, preview func(Info, []timeline.Peak)) (AudioAnalysis, error) {
+func AnalyzeAudioChoice(ctx context.Context, path string, settings timeline.Settings, progress Progress, preview func(Info, []timeline.Peak), audio AudioChoice) (AudioAnalysis, error) {
+	return analyzeAudio(ctx, path, true, &settings, progress, preview, audio)
+}
+
+func analyzeAudio(ctx context.Context, path string, waveform bool, settings *timeline.Settings, progress Progress, preview func(Info, []timeline.Peak), audio AudioChoice) (AudioAnalysis, error) {
 	started := time.Now()
 	token, release, err := mediaCancellation(ctx)
 	if err != nil {
 		return AudioAnalysis{}, err
 	}
 	defer release()
-	in, info, err := open(ctx, path, C.CUT_AUDIO_ONLY, token)
+	in, info, err := open(ctx, path, C.CUT_AUDIO_ONLY, token, audio)
 	if err != nil {
 		return AudioAnalysis{}, err
 	}

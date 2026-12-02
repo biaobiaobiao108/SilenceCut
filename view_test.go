@@ -248,7 +248,7 @@ func TestWorkspaceLayoutAndEdits(t *testing.T) {
 			if _, open := view.Find("重新过滤"); open {
 				t.Fatal("filter settings are visible by default")
 			}
-			for _, label := range []string{"打开项目", "保存项目", "导出合并媒体", "过滤设置", "音频波形和播放位置", "移除", "撤销"} {
+			for _, label := range []string{"打开项目", "保存项目", "命令面板", a.exportScopeLabel(), "过滤设置", "音频波形和播放位置", "移除", "撤销"} {
 				r, ok := view.Find(label)
 				if !ok || r.X < 0 || r.Y < 0 || r.W <= 0 || r.H <= 0 ||
 					r.X+r.W > float32(size[0]) || r.Y+r.H > float32(size[1]) {
@@ -326,7 +326,7 @@ func TestTopbarClearsNativeWindowControls(t *testing.T) {
 	view := ui.NewTester(a.view, 930, 690)
 	exportButton := func(disabled bool) {
 		t.Helper()
-		button, ok := view.AccessByRole(ui.RoleButton, "导出合并媒体")
+		button, ok := view.AccessByRole(ui.RoleButton, a.exportScopeLabel())
 		if !ok || button.Disabled != disabled || button.Bounds.H != controlHeight {
 			t.Fatalf("export disabled=%t: %+v", disabled, button)
 		}
@@ -349,7 +349,7 @@ func TestTopbarClearsNativeWindowControls(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			view.SetTitleBar(tc.bar)
 			view.Frame()
-			for _, label := range []string{"打开项目", "保存项目", "过滤设置", "导出合并媒体"} {
+			for _, label := range []string{"打开项目", "保存项目", "命令面板", "过滤设置", a.exportScopeLabel()} {
 				r, ok := view.Find(label)
 				if !ok || r.W <= 0 || r.H <= 0 {
 					t.Fatalf("%s is not visible: %+v", label, r)
@@ -394,7 +394,7 @@ func TestTopbarActionsStayInsidePanelColumns(t *testing.T) {
 	if !ok || settings.X < sideWidth+1 {
 		t.Fatalf("filter settings button is not inside the editor column: %+v", settings)
 	}
-	if r, ok := view.Find("导出合并媒体"); !ok || r.X != settings.X+settings.W+8 || r.X+r.W != width-workspaceInset {
+	if r, ok := view.Find(a.exportScopeLabel()); !ok || r.X != settings.X+settings.W+8 || r.X+r.W != width-workspaceInset {
 		t.Fatalf("export button is not aligned at the right of the toolbar: %+v", r)
 	}
 	a.projectPath = ""
@@ -1070,7 +1070,7 @@ func TestWaveContextMenu(t *testing.T) {
 	if a.position < 18*second-40_000 || a.position > 18*second+40_000 || a.selection != selection {
 		t.Fatalf("right-click moved to %d and changed selection to %v", a.position, a.selection)
 	}
-	wantSelected := []string{"从此处播放/暂停", "导出选中区域…", "-", "保留", "移除", "-", "撤销", "重做"}
+	wantSelected := []string{"从此处播放/暂停", "导出原始选区…", "-", "保留", "移除", "-", "撤销", "重做"}
 	if !slices.Equal(view.Menu(), wantSelected) {
 		t.Fatalf("selected menu = %q, want %q", view.Menu(), wantSelected)
 	}
@@ -1180,6 +1180,11 @@ func TestSelectionExportAsset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	item.history = timeline.History{Clips: []timeline.Clip{
+		{Span: timeline.Span{End: timeline.Second}, Keep: true},
+		{Span: timeline.Span{Start: timeline.Second, End: 1400000}},
+		{Span: timeline.Span{Start: 1400000, End: info.Duration}, Keep: true},
+	}}
 	dir := t.TempDir()
 	a := &app{selected: &item}
 	view := ui.NewTester(a.view, 1180, 790)
@@ -1202,7 +1207,7 @@ func TestSelectionExportAsset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if filepath.Base(one) != "选区素材_选中区域.wav" || filepath.Base(two) != "选区素材_选中区域 (2).wav" {
+	if filepath.Base(one) != "选区素材_原始选区.wav" || filepath.Base(two) != "选区素材_原始选区 (2).wav" {
 		t.Fatalf("selection export names = %s, %s", one, two)
 	}
 	rendered, _, err := media.Waveform(context.Background(), one, func(float64) {})
@@ -1243,6 +1248,26 @@ func TestSelectionExportAsset(t *testing.T) {
 	}
 }
 
+func TestExportScopeLabelCountsOnlyExportableAssets(t *testing.T) {
+	keep := []timeline.Clip{{Span: timeline.Span{End: timeline.Second}, Keep: true}}
+	state := &app{}
+	if label := state.exportScopeLabel(); label != "导出全部可导出素材" {
+		t.Fatalf("empty scope label = %q", label)
+	}
+	state.assets = []*asset{
+		{history: timeline.History{Clips: keep}},
+		{history: timeline.History{Clips: []timeline.Clip{{Span: timeline.Span{End: timeline.Second}}}}},
+		{issue: "失败", history: timeline.History{Clips: keep}},
+	}
+	if label := state.exportScopeLabel(); label != "导出全部可导出素材 (1)" {
+		t.Fatalf("single scope label = %q", label)
+	}
+	state.assets = append(state.assets, &asset{history: timeline.History{Clips: keep}})
+	if label := state.exportScopeLabel(); label != "导出全部可导出素材 (2)" {
+		t.Fatalf("multiple scope label = %q", label)
+	}
+}
+
 func selectionExportFixture(t *testing.T) string {
 	t.Helper()
 	const rate = 48000
@@ -1274,4 +1299,69 @@ func selectionExportFixture(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestWaveformColumnCacheInvalidatesOnViewWaveformAndWidth(t *testing.T) {
+	peaks := make([]timeline.Peak, 65536)
+	for i := range peaks {
+		value := int16(i%2000 + 100)
+		peaks[i] = timeline.Peak{Min: -value, Max: value}
+	}
+	item := &asset{
+		info:         media.Info{Duration: 10 * 60 * timeline.Second, Rate: 48000},
+		waveform:     timeline.BuildWaveform(peaks),
+		waveRevision: 1,
+	}
+	cache := waveformCache{}
+	span := timeline.Span{End: 30 * timeline.Second}
+	columns := item.waveformColumns(&cache, span, 1200)
+	if len(columns) != 1200 || columns[0].Max == 12345 {
+		t.Fatalf("unexpected cached columns: %d, %+v", len(columns), columns[0])
+	}
+	columns[0] = timeline.Peak{Max: 12345}
+	if hit := item.waveformColumns(&cache, span, 1200); hit[0].Max != 12345 {
+		t.Fatal("unchanged waveform inputs did not reuse cached columns")
+	}
+	span.Start = timeline.Second
+	if changed := item.waveformColumns(&cache, span, 1200); changed[0].Max == 12345 {
+		t.Fatal("view span change did not invalidate the waveform cache")
+	}
+	span.Start = 0
+	if changed := item.waveformColumns(&cache, span, 900); len(changed) != 900 {
+		t.Fatal("width change did not invalidate the waveform cache")
+	}
+	item.waveRevision++
+	if changed := item.waveformColumns(&cache, span, 1200); len(changed) != 1200 {
+		t.Fatal("waveform replacement did not invalidate the cache")
+	}
+}
+
+func BenchmarkWaveformColumnsCache(b *testing.B) {
+	rate, duration := 48000, int64(10*60)*timeline.Second
+	peaks := make([]timeline.Peak, (rate*int(duration/timeline.Second))/timeline.PeakSamples)
+	for i := range peaks {
+		value := int16((i*37)%30000 + 1)
+		peaks[i] = timeline.Peak{Min: -value, Max: value}
+	}
+	item := &asset{
+		info:         media.Info{Duration: duration, Rate: rate},
+		waveform:     timeline.BuildWaveform(peaks),
+		waveRevision: 1,
+	}
+	span := timeline.Span{End: 30 * timeline.Second}
+	cache := waveformCache{}
+	b.Run("hit", func(b *testing.B) {
+		item.waveformColumns(&cache, span, 1200)
+		b.ReportAllocs()
+		for b.Loop() {
+			item.waveformColumns(&cache, span, 1200)
+		}
+	})
+	b.Run("miss", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			item.waveRevision++
+			item.waveformColumns(&cache, span, 1200)
+		}
+	})
 }

@@ -80,22 +80,29 @@ func (f filterOptions) custom() (values [3]float64, issues [3]string) {
 }
 
 type asset struct {
-	path, name  string
-	file        os.FileInfo
-	info        media.Info
-	peaks       []timeline.Peak
-	waveform    timeline.Waveform
-	pendingWave *analysisWave
-	automatic   float64
-	settings    timeline.Settings
-	history     timeline.History
-	filtered    []timeline.Clip
-	analyzing   bool
-	issue       string
-	exportIssue string
-	source      sourceStamp
-	offline     bool
-	pendingLoad bool
+	path, name    string
+	file          os.FileInfo
+	info          media.Info
+	peaks         []timeline.Peak
+	waveform      timeline.Waveform
+	pendingWave   *analysisWave
+	waveRevision  uint64
+	waveCache     waveformCache
+	overviewCache waveformCache
+	keptRevision  uint64
+	keptLength    int64
+	keptValid     bool
+	automatic     float64
+	settings      timeline.Settings
+	history       timeline.History
+	filtered      []timeline.Clip
+	analyzing     bool
+	issue         string
+	exportIssue   string
+	source        sourceStamp
+	offline       bool
+	pendingLoad   bool
+	legacyAudio   bool
 }
 
 type analysisWave struct {
@@ -119,7 +126,10 @@ type jobState struct {
 	progress                       float64
 	picking, closing, canceling    bool
 	settingsOpen, validateSettings bool
-	openNoticeUntil                time.Time
+	noticeUntil                    time.Time
+	noticeText                     string
+	pendingProject                 string
+	pendingAssets                  []string
 	refilter                       []*asset
 	refilterCount                  int
 }
@@ -139,6 +149,13 @@ type app struct {
 }
 
 func main() {
+	if len(os.Args) == 4 && os.Args[1] == "--install-smoke" {
+		if err := runInstallSmoke(os.Args[2], os.Args[3]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	mygo.App.SetName("SilenceCut")
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
@@ -293,22 +310,42 @@ func (a *app) openLaunchPaths(paths []string) {
 	}
 	project := slices.ContainsFunc(paths, isProject)
 	if len(paths) == 1 && project && sameProjectFile(a.projectPath, paths[0]) {
-		a.openNoticeUntil = time.Time{}
+		a.pendingProject, a.pendingAssets = "", nil
 		return
 	}
 	if a.busy() || a.waveDrag.kind != waveIdle || a.overviewDrag.active {
-		if project {
-			a.openNoticeUntil = time.Now().Add(8 * time.Second)
+		for _, path := range paths {
+			if isProject(path) {
+				a.pendingProject = path
+			} else if path != "" {
+				a.pendingAssets = append(a.pendingAssets, path)
+			}
 		}
 		return
 	}
-	a.openNoticeUntil = time.Time{}
+	a.pendingProject, a.pendingAssets = "", nil
 	a.commands.Open = false
 	a.add(paths)
 }
 
+func (a *app) openPendingProject() {
+	path := a.pendingProject
+	a.pendingProject = ""
+	if path != "" {
+		a.openProject(path)
+	}
+}
+
+func (a *app) addPendingAssets() {
+	paths := slices.Clone(a.pendingAssets)
+	a.pendingAssets = nil
+	if len(paths) > 0 {
+		a.add(paths)
+	}
+}
+
 func (a *app) requestClose() bool {
-	if a.picking {
+	if a.picking || a.projectSaving {
 		return false
 	}
 	if !a.projectDirty || a.closeApproved {
@@ -335,7 +372,15 @@ func (a *app) async(fn func()) {
 	}()
 }
 
-func (a *app) busy() bool { return a.cancel != nil || a.picking || len(a.refilter) > 0 }
+func (a *app) notice(message string) {
+	a.status = message
+	a.noticeText = message
+	a.noticeUntil = time.Now().Add(5 * time.Second)
+}
+
+func (a *app) busy() bool {
+	return a.cancel != nil || a.picking || len(a.refilter) > 0 || a.sourceLoadingSelected
+}
 
 func (a *app) chooseFiles() {
 	if a.busy() {
@@ -415,9 +460,10 @@ func (a *app) selectAsset(item *asset) {
 	a.closePreview()
 	a.selected = item
 	a.position, a.viewStart, a.viewLength = 0, 0, 0
+	a.previewAudioOnly = false
 	a.selection = timeline.Span{}
 	a.waveDrag, a.overviewDrag = waveGesture{}, overviewGesture{}
-	a.scheduleRecovery()
+	a.markProject()
 	if item != nil && !item.offline && item.info.Duration > 0 {
 		a.openPreview(item)
 	}
@@ -572,8 +618,10 @@ func (a *app) filter(items []*asset) {
 				}
 				item.info, item.peaks, item.automatic = current.info, current.peaks, current.automatic
 				item.waveform = current.waveform
+				item.waveRevision++
 				item.pendingWave = nil
 				item.file, item.settings, item.history = current.file, current.settings, current.history
+				item.legacyAudio = current.legacyAudio
 				item.filtered, item.analyzing, item.issue, item.exportIssue = current.filtered, false, "", ""
 				item.offline = false
 				item.pendingLoad = false
@@ -611,17 +659,18 @@ func (item *asset) filter(ctx context.Context, opts filterOptions, update media.
 		return err
 	}
 	reload := item.info.Duration == 0 || changed(item.file, before)
+	audio := item.audioChoice()
 	var analysis media.AudioAnalysis
 	var clips []timeline.Clip
 	info := item.info
 	if reload {
-		analysis, err = media.AnalyzeAudio(ctx, item.path, settings, update, preview)
+		analysis, err = media.AnalyzeAudioChoice(ctx, item.path, settings, update, preview, audio)
 		info, clips = analysis.Info, analysis.Clips
 		if settings.MinPause > 0 {
 			settings.Threshold = analysis.Automatic
 		}
 	} else {
-		clips, err = media.Detect(ctx, item.path, settings, update)
+		clips, err = media.DetectChoice(ctx, item.path, settings, update, audio)
 	}
 	if err != nil {
 		return err
@@ -645,8 +694,37 @@ func (item *asset) filter(ctx context.Context, opts filterOptions, update media.
 		item.waveform = wave
 	}
 	item.file, item.settings, item.filtered = after, settings, clips
-	item.history = timeline.History{Clips: clips}
+	item.history.Replace(clips, clips, settings, item.automatic)
+	item.legacyAudio = false
 	return nil
+}
+
+func (item *asset) audioChoice() media.AudioChoice {
+	if item.legacyAudio {
+		return media.FirstAudioChoice()
+	}
+	return media.AudioChoiceFor(item.info)
+}
+
+func (item *asset) syncHistoryState() {
+	item.filtered = slices.Clone(item.history.Filtered)
+	item.settings = item.history.Settings
+	item.automatic = item.history.Automatic
+}
+
+func (item *asset) keptDuration() int64 {
+	revision := item.history.Revision()
+	if item.keptValid && item.keptRevision == revision {
+		return item.keptLength
+	}
+	var kept int64
+	for _, clip := range item.history.Clips {
+		if clip.Keep {
+			kept += clip.End - clip.Start
+		}
+	}
+	item.keptRevision, item.keptLength, item.keptValid = revision, kept, true
+	return kept
 }
 
 func batchStatus(action, completed string, succeeded, failed int, issue string, canceled bool) string {

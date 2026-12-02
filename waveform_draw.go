@@ -30,8 +30,7 @@ func (a *app) drawWave(p *ui.Painter, r ui.Rect, item *asset, length int64) {
 	}
 	drawTimeRuler(p, r, span)
 	p.Line(body.X, mid, body.X+body.W, mid, 1, border)
-	columns := item.waveform.Columns(span, item.info.Rate, max(1, int(body.W)), a.waveColumns)
-	a.waveColumns = columns
+	columns := item.waveformColumns(&item.waveCache, span, int(body.W))
 	drawEnvelope(p, body, columns, item.waveform.Amplitude, func(x float32) ui.Color {
 		at := span.Start + int64(float64(x-body.X)/float64(body.W)*float64(length))
 		for first < len(clips) && clips[first].End <= at {
@@ -235,8 +234,7 @@ func (a *app) overview(c *ui.Context, item *asset, duration int64, allowed bool)
 		left, right := timeX(r, span, a.viewStart), timeX(r, span, a.viewStart+length)
 		window := ui.Rect{X: left, Y: r.Y + 1, W: right - left, H: r.H - 2}
 		p.Fill(window, overviewWindow, 2)
-		columns := item.waveform.Columns(span, item.info.Rate, max(1, int(r.W)), a.overviewColumns)
-		a.overviewColumns = columns
+		columns := item.waveformColumns(&item.overviewCache, span, int(r.W))
 		drawEnvelope(p, r, columns, item.waveform.Amplitude, func(float32) ui.Color { return waveOverview })
 		drawPlayhead(p, r, span, a.position, false)
 		p.Stroke(window, waveSelection, 2, 1)

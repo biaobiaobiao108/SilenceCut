@@ -133,7 +133,7 @@ func (a *app) startMinimizedVideo() {
 		var audio player
 		err := checkPreviewSource(path, file)
 		if err == nil {
-			audio, err = openAudioPreviewContext(ctx, path, clips)
+			audio, err = openAudioPreviewContext(ctx, path, clips, item.audioChoice())
 		}
 		adopted := false
 		mygo.RunOnMain(func() {

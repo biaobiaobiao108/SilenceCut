@@ -74,6 +74,26 @@ type timelineState struct {
 	overviewColumns []timeline.Peak
 }
 
+type waveformCache struct {
+	valid       bool
+	revision    uint64
+	span        timeline.Span
+	rate, width int
+	columns     []timeline.Peak
+}
+
+func (item *asset) waveformColumns(cache *waveformCache, span timeline.Span, width int) []timeline.Peak {
+	width = max(1, width)
+	if cache.valid && cache.revision == item.waveRevision && cache.span == span &&
+		cache.rate == item.info.Rate && cache.width == width {
+		return cache.columns
+	}
+	cache.columns = item.waveform.Columns(span, item.info.Rate, width, cache.columns)
+	cache.valid, cache.revision, cache.span, cache.rate, cache.width =
+		true, item.waveRevision, span, item.info.Rate, width
+	return cache.columns
+}
+
 func (a *app) detailLength(duration int64) int64 {
 	if a.viewLength == 0 {
 		return min(duration, detailDefault)
@@ -167,12 +187,7 @@ func (a *app) stopPlayback() {
 func (a *app) timeline(c *ui.Context) {
 	item := a.selected
 	duration := item.info.Duration
-	var kept int64
-	for _, clip := range item.history.Clips {
-		if clip.Keep {
-			kept += clip.End - clip.Start
-		}
-	}
+	kept := item.keptDuration()
 	allowed := !a.busy() && duration > 0
 	playable := a.previewPlayable()
 	_, current := a.editSpan()
@@ -236,7 +251,7 @@ func (a *app) timeline(c *ui.Context) {
 			})
 		})
 		pending := item.pendingWave
-		if !item.offline && (item.info.Video || pending != nil && pending.info.Video) {
+		if !item.offline && !a.previewAudioOnly && (item.info.Video || pending != nil && pending.info.Video) {
 			ui.Box(c.Key("video-preview")).Grow(1.15).MinHeight(120).Center().
 				Radius(surfaceRadius).Background(screen).BorderColor(border).BorderWidth(1).Clip().Children(func() {
 				ready := a.video != nil && a.video.Ready()
@@ -417,7 +432,7 @@ func (a *app) wave(c *ui.Context, item *asset, duration int64, allowed bool) {
 	e.Children(func() {
 		ui.Box(c.Key(item.path)).Fill().Transition(reveal(c, &ui.Motion{}, false)).
 			Draw(func(p *ui.Painter, r ui.Rect) { a.drawWave(p, r, item, length) })
-		if !item.info.Video && a.previewIssue != "" {
+		if (!item.info.Video || a.previewAudioOnly) && a.previewIssue != "" {
 			ui.Box(c.Key("audio-preview-feedback")).Absolute().Right(8).Bottom(8).Radius(controlRadius).
 				Padding(6, 8).MaxWidth(max(0, w-16)).Background(rail).Children(func() { a.previewFeedback(c, item) })
 		}
@@ -432,7 +447,7 @@ func (a *app) waveMenu(item *asset) func(*ui.Menu) {
 			a.togglePlay()
 		}
 		if _, ok := a.timelineSelection(item); ok {
-			if m.Item("导出选中区域…").Disabled(!enabled || item.offline || item.issue != "").Chosen() {
+			if m.Item("导出原始选区…").Disabled(!enabled || item.offline || item.issue != "").Chosen() {
 				a.chooseSelectionExport()
 			}
 		}

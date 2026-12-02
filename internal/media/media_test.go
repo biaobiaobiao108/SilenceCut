@@ -155,6 +155,111 @@ func TestAudioDecoderRestartRejectsDifferentSource(t *testing.T) {
 	}
 }
 
+func TestAudioTrackSelectionIsSharedByWaveformPreviewAndExport(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg CLI is used to generate a multi-track fixture")
+	}
+	ffprobe, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Skip("ffprobe is used to verify the exported audio track")
+	}
+	dir := t.TempDir()
+	source := filepath.Join(dir, "multi-track.mkv")
+	out, err := exec.Command(ffmpeg, "-v", "error",
+		"-f", "lavfi", "-i", "anullsrc=r=22050:cl=mono",
+		"-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=2",
+		"-t", "2", "-map", "0:a:0", "-map", "1:a:0", "-c:a", "flac",
+		"-disposition:a:0", "0", "-disposition:a:1", "default", source).CombinedOutput()
+	if err != nil {
+		t.Fatalf("fixture: %v\n%s", err, out)
+	}
+	info, peaks, err := Waveform(t.Context(), source, discardProgress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Rate != 48000 || info.AudioTrack == 0 || !info.AudioDefault {
+		t.Fatalf("default track was not selected: %+v", info)
+	}
+	var peak int
+	for _, value := range peaks {
+		peak = max(peak, max(-int(value.Min), int(value.Max)))
+	}
+	if peak < 1000 {
+		t.Fatalf("selected track waveform is silent: peak %d", peak)
+	}
+
+	decoder, err := OpenAudioContextChoice(t.Context(), source, AudioChoiceFor(info))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pcm := make([]float32, 4096)
+	n, err := decoder.Read(pcm)
+	decoder.Close()
+	if err != nil || n == 0 {
+		t.Fatalf("preview read: %d, %v", n, err)
+	}
+	var previewPeak float32
+	for _, sample := range pcm[:n] {
+		previewPeak = max(previewPeak, float32(math.Abs(float64(sample))))
+	}
+	if previewPeak <= .01 {
+		t.Fatalf("preview did not use the selected audible track: peak %f", previewPeak)
+	}
+
+	exported, err := ExportChoice(t.Context(), source, dir, "selected-track",
+		[]timeline.Span{{End: info.Duration}}, discardProgress, AudioChoiceFor(info))
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe, err := exec.Command(ffprobe, "-v", "error", "-select_streams", "a:0",
+		"-show_entries", "stream=sample_rate,channels", "-of", "csv=p=0", exported).CombinedOutput()
+	if err != nil || !bytes.Contains(probe, []byte("48000")) {
+		t.Fatalf("export did not keep the selected track: %s, %v", probe, err)
+	}
+
+	firstInfo, firstPeaks, err := WaveformChoice(t.Context(), source, discardProgress, FirstAudioChoice())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if firstInfo.Rate != 22050 || firstInfo.AudioTrack != 0 {
+		t.Fatalf("legacy first-track selection changed: %+v", firstInfo)
+	}
+	for _, value := range firstPeaks {
+		if value.Min != 0 || value.Max != 0 {
+			t.Fatalf("legacy selection did not read the first silent track: %+v", value)
+		}
+	}
+	if _, _, err := WaveformChoice(t.Context(), source, discardProgress,
+		AudioChoice{Track: info.AudioTrack, ID: info.AudioTrackID + 1000}); err == nil ||
+		!strings.Contains(err.Error(), "所选音轨不可用") {
+		t.Fatalf("missing project track was accepted: %v", err)
+	}
+}
+
+func TestAudioTrackFallbackWithoutDefault(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg CLI is used to generate a multi-track fixture")
+	}
+	source := filepath.Join(t.TempDir(), "no-default.mkv")
+	out, err := exec.Command(ffmpeg, "-v", "error",
+		"-f", "lavfi", "-i", "sine=frequency=330:sample_rate=22050:duration=1",
+		"-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=1",
+		"-map", "0:a:0", "-map", "1:a:0", "-c:a", "flac",
+		"-disposition:a:0", "0", "-disposition:a:1", "0", source).CombinedOutput()
+	if err != nil {
+		t.Fatalf("fixture: %v\n%s", err, out)
+	}
+	info, _, err := Waveform(t.Context(), source, discardProgress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.AudioTrack != 0 || info.Rate != 22050 || info.AudioDefault {
+		t.Fatalf("first decodable fallback selected %+v", info)
+	}
+}
+
 func toneFixture(t *testing.T) string {
 	return stereoFixture(t, 12000, 0, func(int16) int16 { return 0 })
 }
@@ -540,7 +645,7 @@ func TestSDRExportPreservesColor(t *testing.T) {
 				"-c:a", "aac", source).CombinedOutput(); err != nil {
 				t.Fatalf("fixture: %v: %s", err, out)
 			}
-			result, err := export(context.Background(), source, dir, "result", []timeline.Span{{End: timeline.Second}}, true, true, discardProgress)
+			result, err := export(context.Background(), source, dir, "result", []timeline.Span{{End: timeline.Second}}, true, true, discardProgress, defaultAudioChoice)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -806,7 +911,7 @@ func TestIndexedExportMatchesSequential(t *testing.T) {
 				t.Errorf("progress decreased: %f to %f", last, value)
 			}
 			last = value
-		})
+		}, defaultAudioChoice)
 		if err != nil || last != 1 {
 			t.Fatalf("export (skip=%t): %v, progress %f", skipGaps, err, last)
 		}
@@ -859,7 +964,7 @@ func BenchmarkAudioAnalysis(b *testing.B) {
 	automatic := timeline.AutomaticThreshold(peaks)
 	b.Run("decode", func(b *testing.B) {
 		for b.Loop() {
-			if _, err := analyzeAudio(b.Context(), source, false, nil, discardProgress, nil); err != nil {
+			if _, err := analyzeAudio(b.Context(), source, false, nil, discardProgress, nil, defaultAudioChoice); err != nil {
 				b.Fatal(err)
 			}
 		}

@@ -2,6 +2,7 @@ package timeline
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -65,5 +66,37 @@ func TestEditUndoRedo(t *testing.T) {
 	h.Redo()
 	if !reflect.DeepEqual(h.Clips, want) {
 		t.Fatalf("redo: %+v", h.Clips)
+	}
+}
+
+func TestHistoryRestoresRefilterState(t *testing.T) {
+	initial := []Clip{{Span{0, 4}, true}, {Span{4, 6}, false}, {Span{6, 10}, true}}
+	refiltered := Filter(10, []Span{{2, 8}}, Settings{Threshold: -40, Before: 100_000, After: 200_000})
+	h := History{
+		Clips: initial, Filtered: initial, Settings: Settings{Threshold: -36, Before: 65_000},
+		Automatic: -35.5,
+	}
+	h.Replace(refiltered, refiltered, Settings{Threshold: -42, Before: 80_000, After: 120_000}, -41)
+	if !reflect.DeepEqual(h.Clips, refiltered) || !reflect.DeepEqual(h.Filtered, refiltered) ||
+		h.Settings.Threshold != -42 || h.Automatic != -41 {
+		t.Fatalf("refilter state was not recorded: %+v", h)
+	}
+	h.Edit(Span{0, 1}, false)
+	edited := slices.Clone(h.Clips)
+	h.Undo()
+	if !reflect.DeepEqual(h.Clips, refiltered) || !reflect.DeepEqual(h.Filtered, refiltered) ||
+		h.Settings.Threshold != -42 || h.Automatic != -41 {
+		t.Fatalf("manual undo did not preserve refilter state: %+v", h)
+	}
+	h.Undo()
+	if !reflect.DeepEqual(h.Clips, initial) || !reflect.DeepEqual(h.Filtered, initial) ||
+		h.Settings.Threshold != -36 || h.Automatic != -35.5 {
+		t.Fatalf("refilter undo did not restore the prior baseline: %+v", h)
+	}
+	h.Redo()
+	h.Redo()
+	if !reflect.DeepEqual(h.Clips, edited) || !reflect.DeepEqual(h.Filtered, refiltered) ||
+		h.Settings.Threshold != -42 || h.Automatic != -41 {
+		t.Fatalf("redo did not restore edits after refilter: %+v", h)
 	}
 }

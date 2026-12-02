@@ -129,12 +129,12 @@ type auditionPlayer struct {
 }
 
 func openAudioPreview(path string, clips []timeline.Clip) (player, error) {
-	return openAudioPreviewContext(context.Background(), path, clips)
+	return openAudioPreviewContext(context.Background(), path, clips, media.AudioChoice{Track: -1})
 }
 
-func openAudioPreviewContext(ctx context.Context, path string, clips []timeline.Clip) (player, error) {
+func openAudioPreviewContext(ctx context.Context, path string, clips []timeline.Clip, choice media.AudioChoice) (player, error) {
 	ctx, cancel := context.WithCancel(ctx)
-	raw, err := media.OpenAudioContext(ctx, path)
+	raw, err := media.OpenAudioContextChoice(ctx, path, choice)
 	if err != nil {
 		cancel()
 		return nil, err

@@ -78,7 +78,51 @@ static int open_decoder(AVStream *stream, AVCodecContext **ctx, CutInput *in, in
     return open_decoder(stream, ctx, in, 0);
 }
 
-CutInput *cut_open(const char *path, int mode, CutCancel *cancel, CutInfo *info, int *err) {
+static int audio_decodable(AVFormatContext *format, int index) {
+    AVCodecContext *ctx = NULL;
+    int err = open_decoder(format->streams[index], &ctx, NULL, 0);
+    avcodec_free_context(&ctx);
+    return err >= 0;
+}
+
+static int choose_audio(AVFormatContext *format, int requested, int64_t requested_id,
+                        int first_decodable) {
+    if (requested >= 0) {
+        int candidate = requested < (int)format->nb_streams &&
+                        format->streams[requested]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO
+                            ? requested
+                            : -1;
+        if (requested_id != 0) {
+            candidate = -1;
+            for (unsigned i = 0; i < format->nb_streams; i++) {
+                AVStream *stream = format->streams[i];
+                if (stream->codecpar->codec_type == AVMEDIA_TYPE_AUDIO && stream->id == requested_id) {
+                    candidate = i;
+                    break;
+                }
+            }
+        }
+        if (candidate >= 0 && audio_decodable(format, candidate)) return candidate;
+        return -1;
+    }
+    if (!first_decodable) {
+        for (unsigned i = 0; i < format->nb_streams; i++) {
+            AVStream *stream = format->streams[i];
+            if (stream->codecpar->codec_type == AVMEDIA_TYPE_AUDIO &&
+                (stream->disposition & AV_DISPOSITION_DEFAULT) && audio_decodable(format, i))
+                return i;
+        }
+    }
+    for (unsigned i = 0; i < format->nb_streams; i++) {
+        AVStream *stream = format->streams[i];
+        if (stream->codecpar->codec_type == AVMEDIA_TYPE_AUDIO && audio_decodable(format, i))
+            return i;
+    }
+    return -1;
+}
+
+CutInput *cut_open(const char *path, int mode, CutCancel *cancel, CutInfo *info,
+                   int audio_track, int64_t audio_track_id, int first_decodable, int *err) {
     CutInput *in = av_mallocz(sizeof(*in));
     if (!in) {
         *err = AVERROR(ENOMEM);
@@ -117,14 +161,13 @@ CutInput *cut_open(const char *path, int mode, CutCancel *cancel, CutInfo *info,
     in->video_index = -1;
     for (unsigned i = 0; i < in->format->nb_streams; i++) {
         const AVStream *stream = in->format->streams[i];
-        if (stream->codecpar->codec_type == AVMEDIA_TYPE_AUDIO && in->audio_index < 0)
-            in->audio_index = i;
         if (stream->codecpar->codec_type == AVMEDIA_TYPE_VIDEO && in->video_index < 0 &&
             !(stream->disposition & AV_DISPOSITION_ATTACHED_PIC))
             in->video_index = i;
     }
+    in->audio_index = choose_audio(in->format, audio_track, audio_track_id, first_decodable);
     if (in->audio_index < 0) {
-        *err = AVERROR_STREAM_NOT_FOUND;
+        *err = audio_track >= 0 ? CUT_AUDIO_TRACK_NOT_FOUND : AVERROR_STREAM_NOT_FOUND;
         goto fail;
     }
     AVStream *audio = in->format->streams[in->audio_index];
@@ -148,6 +191,9 @@ CutInput *cut_open(const char *path, int mode, CutCancel *cancel, CutInfo *info,
     info->rate = in->rate;
     info->channels = in->layout.nb_channels;
     info->video = in->video_index >= 0;
+    info->audio_track = in->audio_index;
+    info->audio_track_id = audio->id;
+    info->audio_default = (audio->disposition & AV_DISPOSITION_DEFAULT) != 0;
     if (info->video) {
         AVStream *video = in->format->streams[in->video_index];
         info->width = video->codecpar->width;
@@ -235,7 +281,11 @@ int cut_skip_gap(CutInput *in, int64_t after, int64_t before, int initial) {
 
 void cut_error(int code, char *buf, int size) {
     if (code == AVERROR_STREAM_NOT_FOUND) {
-        snprintf(buf, size, "没有音轨");
+        snprintf(buf, size, "没有可解码的音轨");
+        return;
+    }
+    if (code == CUT_AUDIO_TRACK_NOT_FOUND) {
+        snprintf(buf, size, "项目所选音轨不可用，请重新分析");
         return;
     }
     av_strerror(code, buf, size);

@@ -63,7 +63,7 @@ func TestProjectSourceRejectsChangeDuringWaveform(t *testing.T) {
 	binary.LittleEndian.PutUint32(shortened[4:8], uint32(len(shortened)-8))
 	binary.LittleEndian.PutUint32(shortened[40:44], uint32(len(shortened)-44))
 	replaced := false
-	_, _, _, _, err = inspectProjectSource(t.Context(), path, stampOf(file), media.Info{}, false, func(progress float64) {
+	_, _, _, _, err = inspectProjectSource(t.Context(), path, stampOf(file), media.Info{}, false, false, func(progress float64) {
 		if progress >= .45 && !replaced {
 			replaced = true
 			if writeErr := os.WriteFile(path, shortened, 0600); writeErr != nil {
@@ -82,6 +82,72 @@ func TestCloseWaitsForActiveJobBeforePrompting(t *testing.T) {
 	state := &app{projectState: projectState{projectDirty: true}, jobState: jobState{cancel: cancel}}
 	if state.requestClose() || !state.closePending || ctx.Err() != context.Canceled {
 		t.Fatal("closing a dirty project must wait for the canceled job")
+	}
+}
+
+func TestProjectSourceOrderPrioritizesSelectedAsset(t *testing.T) {
+	first, selected, last := &asset{name: "first"}, &asset{name: "selected"}, &asset{name: "last"}
+	order := projectSourceOrder([]*asset{first, selected, last}, selected)
+	if !slices.Equal(order, []*asset{selected, first, last}) {
+		t.Fatalf("source order = %v", order)
+	}
+	state := &app{
+		selected: selected,
+		projectState: projectState{
+			sourceJob: true,
+		},
+	}
+	if state.busy() {
+		t.Fatal("background source loading blocked the selected asset")
+	}
+	state.sourceLoadingSelected = true
+	if !state.busy() {
+		t.Fatal("the selected asset did not block before its waveform was ready")
+	}
+}
+
+func TestPlaybackPositionDoesNotScheduleFullRecovery(t *testing.T) {
+	item := &asset{info: media.Info{Duration: 30 * timeline.Second}}
+	player := &testPreviewPlayer{playing: true}
+	state := &app{
+		selected: item,
+		previewState: previewState{
+			player: player,
+		},
+		projectState: projectState{
+			projectDirty: true,
+			recovery:     &recoveryFile{},
+		},
+	}
+	for range 30 * 62 {
+		player.at += 16 * time.Millisecond
+		state.updatePlaybackPosition()
+	}
+	if !state.recoveryAt.IsZero() {
+		t.Fatal("continuous playback scheduled a full recovery snapshot")
+	}
+	player.playing = false
+	state.updatePlaybackPosition()
+	if state.recoveryAt.IsZero() {
+		t.Fatal("pausing did not schedule the explicit position snapshot")
+	}
+}
+
+func TestSavedProjectClearsOnlyMatchingContentVersion(t *testing.T) {
+	state := &app{projectState: projectState{
+		projectPath: "old.silencecut", projectEpoch: 3, projectVersion: 5, projectDirty: true,
+	}}
+	if state.applySavedProject(2, 5, "other.silencecut", "other") {
+		t.Fatal("a save from another project generation was applied")
+	}
+	if !state.applySavedProject(3, 4, "new.silencecut", "old-version") {
+		t.Fatal("the current project generation was rejected")
+	}
+	if state.projectPath != "new.silencecut" || !state.projectDirty {
+		t.Fatalf("stale content version cleared edits: path=%q dirty=%t", state.projectPath, state.projectDirty)
+	}
+	if !state.applySavedProject(3, 5, "new.silencecut", "latest") || state.projectDirty {
+		t.Fatal("saving the captured content version did not clear dirty state")
 	}
 }
 
@@ -132,6 +198,81 @@ func TestProjectRoundTrip(t *testing.T) {
 	}
 }
 
+func TestVersionOneProjectKeepsLegacyFirstAudioSelection(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "旧项目.silencecut")
+	clips := []timeline.Clip{{Span: timeline.Span{End: 2 * timeline.Second}, Keep: true}}
+	doc := projectDocument{
+		Version: 1, Preset: "中等", Level: "-40", Before: "0.10", After: "0.10",
+		Assets: []projectAsset{{
+			Path:     "旧素材.wav",
+			Info:     media.Info{Duration: 2 * timeline.Second, Rate: 48000, Channels: 2},
+			Filtered: clips, Clips: clips,
+		}},
+		Selected: 0,
+	}
+	if err := writeProject(path, doc); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := readProject(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Version != projectVersion || !loaded.Assets[0].legacyAudio {
+		t.Fatalf("version one project was not migrated: %+v", loaded)
+	}
+	loaded.Assets[0].Info.AudioTrack = 1
+	loaded.Assets[0].Info.AudioTrackID = 7
+	loaded.Assets[0].Info.AudioDefault = true
+	if err := writeProject(path, loaded); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := readProject(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reopened.Assets[0].legacyAudio || reopened.Assets[0].Info.AudioTrack != 1 ||
+		reopened.Assets[0].Info.AudioTrackID != 7 {
+		t.Fatalf("track identity was not persisted: %+v", reopened.Assets[0].Info)
+	}
+}
+
+func TestInstalledAppSmokeFlow(t *testing.T) {
+	source := selectionExportFixture(t)
+	info, _, err := media.Waveform(t.Context(), source, func(float64) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clips := []timeline.Clip{
+		{Span: timeline.Span{End: 800_000}, Keep: true},
+		{Span: timeline.Span{Start: 800_000, End: 1_200_000}},
+		{Span: timeline.Span{Start: 1_200_000, End: info.Duration}, Keep: true},
+	}
+	dir := t.TempDir()
+	projectPath := filepath.Join(dir, "smoke.silencecut")
+	doc := projectDocument{
+		Version: projectVersion, Preset: "中等", Level: "-40", Before: "0.10", After: "0.10",
+		Assets: []projectAsset{{
+			Path: source, Info: info, Automatic: -40,
+			Settings: timeline.Settings{Threshold: -40},
+			Filtered: clips, Clips: clips,
+		}},
+		Selected: 0, ViewLength: info.Duration,
+	}
+	if err := writeProject(projectPath, doc); err != nil {
+		t.Fatal(err)
+	}
+	output := filepath.Join(dir, "output")
+	if err := runInstallSmoke(projectPath, output); err != nil {
+		t.Fatal(err)
+	}
+	exported := filepath.Join(output, "选区素材.wav")
+	rendered, _, err := media.Waveform(t.Context(), exported, func(float64) {})
+	if err != nil || rendered.Duration < 1_580_000 || rendered.Duration > 1_620_000 {
+		t.Fatalf("smoke export duration = %d, error %v", rendered.Duration, err)
+	}
+}
+
 func TestProjectSaveRejectsStaleVersion(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "项目.silencecut")
 	first := &app{opts: filterOptions{preset: "慢"}}
@@ -139,7 +280,9 @@ func TestProjectSaveRejectsStaleVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	stale := &app{}
-	stale.openProject(path)
+	if err := stale.openProjectNow(path); err != nil {
+		t.Fatal(err)
+	}
 	first.opts.preset = "快"
 	first.markProject()
 	if err := first.saveProject(path, false); err != nil {
@@ -344,7 +487,9 @@ func TestProjectConcurrentSave(t *testing.T) {
 	if err := first.saveProject(path, true); err != nil {
 		t.Fatal(err)
 	}
-	second.openProject(path)
+	if err := second.openProjectNow(path); err != nil {
+		t.Fatal(err)
+	}
 	first.opts.preset, second.opts.preset = "慢", "快"
 	first.markProject()
 	second.markProject()

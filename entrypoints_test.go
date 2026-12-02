@@ -2,6 +2,7 @@ package main
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -30,17 +31,31 @@ func TestExternalProjectOpen(t *testing.T) {
 	}
 	a.picking = true
 	a.openLaunchPaths(paths)
-	if a.projectPath != "" || !a.openNoticeUntil.After(time.Now()) {
-		t.Fatalf("busy launch did not request a retry: %q, %v", a.projectPath, a.openNoticeUntil)
+	if a.projectPath != "" || a.pendingProject != path {
+		t.Fatalf("busy launch was not retained: %q, %q", a.projectPath, a.pendingProject)
 	}
-	a.picking = false
 	view := ui.NewTester(a.view, 930, 690)
-	if !view.HasText("当前操作进行中，请稍后再次打开项目") || a.projectPath != "" {
-		t.Fatal("busy request was queued or its retry message was missing")
+	if !view.HasText("打开该项目") || a.projectPath != "" {
+		t.Fatal("busy request or its pending action was missing")
 	}
-	a.openLaunchPaths(paths)
-	if a.projectPath != path || !a.openNoticeUntil.IsZero() {
-		t.Fatalf("retry opened %q, notice = %v", a.projectPath, a.openNoticeUntil)
+	secondPath := filepath.Join(dir, "后一个项目.silencecut")
+	if err := writeProject(secondPath, a.snapshot("")); err != nil {
+		t.Fatal(err)
+	}
+	a.openLaunchPaths([]string{secondPath})
+	a.openLaunchPaths([]string{"待导入.wav"})
+	a.picking = false
+	if a.pendingProject != secondPath || !slices.Equal(a.pendingAssets, []string{"待导入.wav"}) {
+		t.Fatalf("launch requests were not handled separately: project=%q assets=%v", a.pendingProject, a.pendingAssets)
+	}
+	view.Frame()
+	if !view.HasText("打开该项目") || !view.HasText("导入已保留素材") {
+		t.Fatal("retained project and asset actions were not exposed")
+	}
+	a.pendingProject = ""
+	a.pendingAssets = nil
+	if err := a.openProjectNow(path); err != nil || a.projectPath != path {
+		t.Fatalf("retained project could not open: %q, %v", a.projectPath, err)
 	}
 	a.projectDirty = true
 	a.openLaunchPaths(paths)
@@ -77,11 +92,41 @@ func TestCommandPalette(t *testing.T) {
 	if _, ok := view.AccessByRole(ui.RoleOption, "切换到原始试听"); !ok {
 		t.Fatal("committed Chinese search did not find preview mode")
 	}
+	titles := map[string]bool{}
+	for _, action := range a.paletteActions() {
+		titles[action.item.ID] = true
+	}
+	for _, id := range []string{"invert", "sample"} {
+		if !titles[id] {
+			t.Fatalf("command %q is not discoverable", id)
+		}
+	}
 	view.Key(0, ui.KeyEnter)
 	view.Frame()
 	view.Frame()
 	if a.commands.Open || !a.originalPreview || !view.Focused("口播.wav") {
 		t.Fatal("selection did not close, run once, and restore focus")
+	}
+}
+
+func TestTransientStatusExpiresWithoutClearingNewErrors(t *testing.T) {
+	a := &app{}
+	a.notice("已保存项目 · 示例.silencecut")
+	view := ui.NewTester(a.view, 930, 690)
+	if !view.HasText("已保存项目 · 示例.silencecut") {
+		t.Fatal("transient status was not shown")
+	}
+	a.noticeUntil = time.Now().Add(-time.Second)
+	view.Frame()
+	if a.status != "" || view.HasText("已保存项目 · 示例.silencecut") {
+		t.Fatal("transient status did not collapse")
+	}
+	a.notice("已复制素材路径")
+	a.status = "无法保存项目 · 磁盘已满"
+	a.noticeUntil = time.Now().Add(-time.Second)
+	view.Frame()
+	if a.status != "无法保存项目 · 磁盘已满" {
+		t.Fatal("a new error was cleared by an older transient notice")
 	}
 }
 

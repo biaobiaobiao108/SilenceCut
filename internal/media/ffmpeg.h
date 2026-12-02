@@ -9,10 +9,13 @@ typedef struct CutCancel CutCancel;
 
 enum { CUT_AUDIO_ONLY, CUT_SOFTWARE, CUT_HARDWARE_ENCODER, CUT_HARDWARE, CUT_DIRECT };
 enum { CUT_VIDEO_ENCODE_ERROR = 1, CUT_VIDEO_DECODE_ERROR };
+enum { CUT_AUDIO_TRACK_NOT_FOUND = -0x60000001 };
 
 typedef struct {
     int64_t duration;
     int rate, channels, video, width, height, hardware_decoder;
+    int audio_track, audio_default;
+    int64_t audio_track_id;
 } CutInfo;
 
 typedef struct {
@@ -24,7 +27,8 @@ typedef struct {
 CutCancel *cut_cancel_new(void);
 void cut_cancel_set(CutCancel *cancel);
 void cut_cancel_free(CutCancel *cancel);
-CutInput *cut_open(const char *path, int mode, CutCancel *cancel, CutInfo *info, int *err);
+CutInput *cut_open(const char *path, int mode, CutCancel *cancel, CutInfo *info,
+                   int audio_track, int64_t audio_track_id, int first_decodable, int *err);
 void cut_close(CutInput *in);
 int cut_skip_gap(CutInput *in, int64_t after, int64_t before, int initial);
 int cut_seek_audio(CutInput *in, int64_t position);

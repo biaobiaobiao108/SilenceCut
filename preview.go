@@ -17,6 +17,8 @@ import (
 type previewState struct {
 	previewSeq                int
 	originalPreview           bool
+	previewAudioOnly          bool
+	previewWarning            string
 	player                    player
 	video                     *ui.VideoPlayer
 	previewIssue              string
@@ -36,6 +38,7 @@ func (a *app) closePreview() {
 		a.player.Close()
 	}
 	a.player, a.video, a.previewIssue = nil, nil, ""
+	a.previewWarning = ""
 	a.previewSince, a.videoSeekAt = time.Time{}, time.Time{}
 	a.wasPlaying = false
 }
@@ -52,9 +55,13 @@ func (a *app) openPreview(item *asset) {
 }
 
 func (a *app) startPreview(item *asset, clips []timeline.Clip, playAfterLoad bool) {
-	path, file, videoMode := item.path, item.file, item.info.Video
+	path, file, videoMode := item.path, item.file, item.info.Video && !a.previewAudioOnly
+	audio := item.audioChoice()
 	clips = slices.Clone(clips)
 	a.closePreview()
+	if item.info.Video && !item.info.AudioDefault {
+		a.previewWarning = "系统视频预览无法选择项目音轨"
+	}
 	seq, win := a.previewSeq, a.win
 	ctx, cancel := context.WithCancel(context.Background())
 	a.previewCancel = cancel
@@ -69,7 +76,7 @@ func (a *app) startPreview(item *asset, clips []timeline.Clip, playAfterLoad boo
 					p = videoPlayer
 				}
 			} else {
-				p, err = openAudioPreviewContext(ctx, path, clips)
+				p, err = openAudioPreviewContext(ctx, path, clips, audio)
 			}
 			if err == nil {
 				err = checkPreviewSource(path, file)
@@ -131,7 +138,6 @@ func (a *app) seek(position int64) {
 		return
 	}
 	a.position = max(0, min(position, a.selected.info.Duration))
-	a.scheduleRecovery()
 	if a.player == nil || a.video != nil && !a.video.Ready() {
 		return
 	}
@@ -148,6 +154,7 @@ func (a *app) togglePlay() {
 	if a.player.Playing() {
 		a.player.Pause()
 		a.updatePlaybackPosition()
+		a.scheduleRecovery()
 		return
 	}
 	clips := a.selected.history.Clips
@@ -199,6 +206,7 @@ func (a *app) setPreviewMode(original bool) {
 	if playing {
 		a.player.Pause()
 		a.updatePlaybackPosition()
+		a.scheduleRecovery()
 	}
 	a.originalPreview = original
 	a.markProject()
@@ -242,7 +250,27 @@ func nextRetained(clips []timeline.Clip, at int64) (int64, bool) {
 const previewTickInterval = 16 * time.Millisecond
 
 func (a *app) previewUsesVideoClock() bool {
-	return a.selected != nil && a.selected.info.Video && (a.video == nil || a.player == a.video)
+	return a.selected != nil && a.selected.info.Video && !a.previewAudioOnly &&
+		(a.video == nil || a.player == a.video)
+}
+
+func (a *app) togglePreviewAudioOnly() {
+	item := a.selected
+	if item == nil || !item.info.Video {
+		return
+	}
+	playing := a.player != nil && a.player.Playing()
+	if playing {
+		a.player.Pause()
+		a.updatePlaybackPosition()
+		a.scheduleRecovery()
+	}
+	a.previewAudioOnly = !a.previewAudioOnly
+	var clips []timeline.Clip
+	if !a.originalPreview {
+		clips = item.history.Clips
+	}
+	a.startPreview(item, clips, playing)
 }
 
 func (a *app) nextPreviewTick() time.Duration {
@@ -271,6 +299,7 @@ func (a *app) updatePlaybackPosition() bool {
 	if !playing && !a.wasPlaying {
 		return false
 	}
+	wasPlaying := a.wasPlaying
 	a.wasPlaying = playing
 	position := max(0, min(a.player.Position().Microseconds(), a.selected.info.Duration))
 	if !a.videoSeekAt.IsZero() {
@@ -322,6 +351,8 @@ func (a *app) updatePlaybackPosition() bool {
 	if !a.overviewDrag.active {
 		a.followPlayhead()
 	}
-	a.scheduleRecovery()
+	if wasPlaying && !playing {
+		a.scheduleRecovery()
+	}
 	return playing
 }

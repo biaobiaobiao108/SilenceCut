@@ -27,7 +27,26 @@ type Info struct {
 	Rate, Channels  int
 	Video           bool
 	Width, Height   int
+	AudioTrack      int
+	AudioTrackID    int64
+	AudioDefault    bool
 	hardwareDecoder bool
+}
+
+type AudioChoice struct {
+	Track int
+	ID    int64
+	First bool
+}
+
+var defaultAudioChoice = AudioChoice{Track: -1}
+
+func AudioChoiceFor(info Info) AudioChoice {
+	return AudioChoice{Track: info.AudioTrack, ID: info.AudioTrackID}
+}
+
+func FirstAudioChoice() AudioChoice {
+	return AudioChoice{Track: -1, First: true}
 }
 
 type Progress func(float64)
@@ -64,7 +83,8 @@ func (s sourceIdentity) verify(path string) error {
 
 func sameMediaClock(a, b Info) bool {
 	return a.Duration == b.Duration && a.Rate == b.Rate && a.Channels == b.Channels &&
-		a.Video == b.Video && a.Width == b.Width && a.Height == b.Height
+		a.Video == b.Video && a.Width == b.Width && a.Height == b.Height &&
+		a.AudioTrack == b.AudioTrack && a.AudioTrackID == b.AudioTrackID
 }
 
 func init() {
@@ -105,7 +125,7 @@ func mediaCancellation(ctx context.Context) (*C.CutCancel, func(), error) {
 	}, nil
 }
 
-func open(ctx context.Context, path string, mode C.int, token *C.CutCancel) (*C.CutInput, Info, error) {
+func open(ctx context.Context, path string, mode C.int, token *C.CutCancel, audio AudioChoice) (*C.CutInput, Info, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, Info{}, err
 	}
@@ -120,7 +140,8 @@ func open(ctx context.Context, path string, mode C.int, token *C.CutCancel) (*C.
 	defer C.free(unsafe.Pointer(name))
 	var metadata C.CutInfo
 	var code C.int
-	input := C.cut_open(name, mode, token, &metadata, &code)
+	input := C.cut_open(name, mode, token, &metadata, C.int(audio.Track), C.int64_t(audio.ID),
+		boolInt(audio.First), &code)
 	if err := ctx.Err(); err != nil {
 		C.cut_close(input)
 		return nil, Info{}, err
@@ -131,6 +152,8 @@ func open(ctx context.Context, path string, mode C.int, token *C.CutCancel) (*C.
 	info := Info{
 		Duration: int64(metadata.duration), Rate: int(metadata.rate), Channels: int(metadata.channels),
 		Video: metadata.video != 0, Width: int(metadata.width), Height: int(metadata.height),
+		AudioTrack: int(metadata.audio_track), AudioTrackID: int64(metadata.audio_track_id),
+		AudioDefault:    metadata.audio_default != 0,
 		hardwareDecoder: metadata.hardware_decoder != 0,
 	}
 	if info.Duration <= 0 || info.Rate <= 0 || info.Rate > maxAudioRate || info.Channels <= 0 || info.Channels > 64 {
@@ -138,6 +161,13 @@ func open(ctx context.Context, path string, mode C.int, token *C.CutCancel) (*C.
 		return nil, Info{}, errors.New("音轨元数据无效")
 	}
 	return input, info, nil
+}
+
+func boolInt(value bool) C.int {
+	if value {
+		return 1
+	}
+	return 0
 }
 
 func appendGap(gaps []timeline.Span, start, end, duration int64) []timeline.Span {
@@ -187,8 +217,12 @@ func Extension(info Info) string {
 
 // Export writes to a temporary file in the destination directory and publishes only a closed muxer.
 func Export(ctx context.Context, source, dir, base string, spans []timeline.Span, progress Progress) (string, error) {
+	return ExportChoice(ctx, source, dir, base, spans, progress, defaultAudioChoice)
+}
+
+func ExportChoice(ctx context.Context, source, dir, base string, spans []timeline.Span, progress Progress, audio AudioChoice) (string, error) {
 	software := os.Getenv("SILENCECUT_VIDEO_ACCELERATION") == "software"
-	return export(ctx, source, dir, base, spans, software, true, progress)
+	return export(ctx, source, dir, base, spans, software, true, progress, audio)
 }
 
 type videoPipelineError struct {
@@ -206,7 +240,7 @@ func pipelineError(action string, code, video C.int) error {
 
 var errGapSeek = errors.New("定位后无法恢复完整的音视频区间")
 
-func export(ctx context.Context, source, dir, base string, spans []timeline.Span, software, skipGaps bool, progress Progress) (string, error) {
+func export(ctx context.Context, source, dir, base string, spans []timeline.Span, software, skipGaps bool, progress Progress, audio AudioChoice) (string, error) {
 	token, release, err := mediaCancellation(ctx)
 	if err != nil {
 		return "", err
@@ -225,7 +259,7 @@ func export(ctx context.Context, source, dir, base string, spans []timeline.Span
 	if software {
 		mode = C.CUT_SOFTWARE
 	}
-	in, info, err := open(ctx, source, mode, token)
+	in, info, err := open(ctx, source, mode, token, audio)
 	if err != nil {
 		return "", err
 	}
@@ -299,7 +333,7 @@ func export(ctx context.Context, source, dir, base string, spans []timeline.Span
 		if err := identity.verify(source); err != nil {
 			return "", err
 		}
-		in, retryInfo, err = open(ctx, source, mode, token)
+		in, retryInfo, err = open(ctx, source, mode, token, audio)
 		if err != nil {
 			return "", err
 		}

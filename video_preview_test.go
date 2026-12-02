@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -32,6 +33,7 @@ func BenchmarkNativeVideoSeek(b *testing.B) {
 	}
 	defer p.Close()
 	p.Pause()
+	b.ReportAllocs()
 	view := ui.NewTester(func(c *ui.Context) { ui.Video(c, p).Fill() }, 320, 180)
 	hasFrame := func(blue bool) bool {
 		view.Frame()
@@ -60,20 +62,25 @@ func BenchmarkNativeVideoSeek(b *testing.B) {
 	wait(b, false)
 	b.Run("paused", func(b *testing.B) {
 		blue := true
+		var latencies []time.Duration
 		for b.Loop() {
 			at := 2 * time.Second
 			if blue {
 				at = 8 * time.Second
 			}
+			started := time.Now()
 			p.Seek(at)
 			wait(b, blue)
+			latencies = append(latencies, time.Since(started))
 			blue = !blue
 		}
+		reportP95(b, latencies)
 	})
 	b.Run("scrub-final-frame", func(b *testing.B) {
 		item := &asset{info: media.Info{Duration: 12 * timeline.Second, Video: true}}
 		a := &app{selected: item, previewState: previewState{player: p, video: p}}
 		blue := true
+		var latencies []time.Duration
 		for b.Loop() {
 			b.StopTimer()
 			origin, target := 2, 8
@@ -93,10 +100,13 @@ func BenchmarkNativeVideoSeek(b *testing.B) {
 				time.Sleep(seekInterval)
 			}
 			b.StartTimer()
+			started := time.Now()
 			a.updateWaveDrag(time.Now(), item, float32(target*100), 1200, item.info.Duration, false)
 			wait(b, blue)
+			latencies = append(latencies, time.Since(started))
 			blue = !blue
 		}
+		reportP95(b, latencies)
 	})
 	b.Run("playing-cut", func(b *testing.B) {
 		item := &asset{
@@ -108,7 +118,7 @@ func BenchmarkNativeVideoSeek(b *testing.B) {
 			}},
 		}
 		a := &app{selected: item, previewState: previewState{player: p, video: p}}
-		var latency time.Duration
+		var latencies []time.Duration
 		for b.Loop() {
 			p.Pause()
 			p.Seek(5500 * time.Millisecond)
@@ -124,12 +134,23 @@ func BenchmarkNativeVideoSeek(b *testing.B) {
 				}
 				time.Sleep(time.Millisecond)
 			}
+			started := time.Now()
 			wait(b, true)
-			latency += time.Since(a.videoSeekAt)
+			latencies = append(latencies, time.Since(started))
 		}
 		p.Pause()
-		b.ReportMetric(float64(latency)/float64(b.N)/float64(time.Millisecond), "ms-to-cut-frame")
+		reportP95(b, latencies)
 	})
+}
+
+func reportP95(b *testing.B, values []time.Duration) {
+	b.Helper()
+	if len(values) == 0 {
+		return
+	}
+	slices.Sort(values)
+	index := (len(values)*95 + 99) / 100
+	b.ReportMetric(float64(values[index-1])/float64(time.Millisecond), "p95-ms")
 }
 
 type testPreviewPlayer struct {

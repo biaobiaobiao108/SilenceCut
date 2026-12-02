@@ -92,9 +92,40 @@ func Kept(clips []Clip) []Span {
 }
 
 type History struct {
-	Clips []Clip
-	undo  [][]Clip
-	redo  [][]Clip
+	Clips     []Clip
+	Filtered  []Clip
+	Settings  Settings
+	Automatic float64
+	undo      []historyState
+	redo      []historyState
+	revision  uint64
+}
+
+type historyState struct {
+	clips     []Clip
+	filtered  []Clip
+	settings  Settings
+	automatic float64
+}
+
+func (h *History) state() historyState {
+	return historyState{
+		clips: slices.Clone(h.Clips), filtered: slices.Clone(h.Filtered),
+		settings: h.Settings, automatic: h.Automatic,
+	}
+}
+
+func (h *History) restore(state historyState) {
+	h.Clips, h.Filtered = slices.Clone(state.clips), slices.Clone(state.filtered)
+	h.Settings, h.Automatic = state.settings, state.automatic
+}
+
+func (h *History) record() {
+	h.undo = append(h.undo, h.state())
+	if len(h.undo) > 20 {
+		h.undo = h.undo[1:]
+	}
+	h.redo = nil
 }
 
 func (h *History) Edit(span Span, keep bool) {
@@ -102,27 +133,46 @@ func (h *History) Edit(span Span, keep bool) {
 	if slices.Equal(updated, h.Clips) {
 		return
 	}
-	h.undo = append(h.undo, h.Clips)
-	if len(h.undo) > 20 {
-		h.undo = h.undo[1:]
-	}
-	h.redo, h.Clips = nil, updated
+	h.record()
+	h.Clips = updated
+	h.revision++
 }
+
+func (h *History) Replace(clips, filtered []Clip, settings Settings, automatic float64) {
+	if slices.Equal(clips, h.Clips) && slices.Equal(filtered, h.Filtered) &&
+		settings == h.Settings && automatic == h.Automatic {
+		return
+	}
+	if len(h.Clips) > 0 {
+		h.record()
+	}
+	h.Clips, h.Filtered = slices.Clone(clips), slices.Clone(filtered)
+	h.Settings, h.Automatic = settings, automatic
+	h.revision++
+}
+
+func (h *History) Revision() uint64 { return h.revision }
 
 func (h *History) CanUndo() bool { return len(h.undo) > 0 }
 func (h *History) CanRedo() bool { return len(h.redo) > 0 }
 
 func (h *History) Undo() {
 	if h.CanUndo() {
-		h.redo = append(h.redo, h.Clips)
-		h.Clips, h.undo = h.undo[len(h.undo)-1], h.undo[:len(h.undo)-1]
+		h.redo = append(h.redo, h.state())
+		state := h.undo[len(h.undo)-1]
+		h.undo = h.undo[:len(h.undo)-1]
+		h.restore(state)
+		h.revision++
 	}
 }
 
 func (h *History) Redo() {
 	if h.CanRedo() {
-		h.undo = append(h.undo, h.Clips)
-		h.Clips, h.redo = h.redo[len(h.redo)-1], h.redo[:len(h.redo)-1]
+		h.undo = append(h.undo, h.state())
+		state := h.redo[len(h.redo)-1]
+		h.redo = h.redo[:len(h.redo)-1]
+		h.restore(state)
+		h.revision++
 	}
 }
 

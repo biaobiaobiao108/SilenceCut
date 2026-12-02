@@ -25,6 +25,7 @@ type AudioDecoder struct {
 	release          func()
 	in               *C.CutInput
 	info             Info
+	audio            AudioChoice
 	identity         sourceIdentity
 	length, position int64
 	start, end       int64
@@ -43,6 +44,10 @@ func OpenAudio(path string) (*AudioDecoder, error) {
 }
 
 func OpenAudioContext(ctx context.Context, path string) (*AudioDecoder, error) {
+	return OpenAudioContextChoice(ctx, path, defaultAudioChoice)
+}
+
+func OpenAudioContextChoice(ctx context.Context, path string, audio AudioChoice) (*AudioDecoder, error) {
 	token, release, err := mediaCancellation(ctx)
 	if err != nil {
 		return nil, err
@@ -52,7 +57,7 @@ func OpenAudioContext(ctx context.Context, path string) (*AudioDecoder, error) {
 		release()
 		return nil, err
 	}
-	in, info, err := openAudioInput(ctx, path, token)
+	in, info, err := openAudioInput(ctx, path, token, audio)
 	if err != nil {
 		release()
 		return nil, err
@@ -63,13 +68,13 @@ func OpenAudioContext(ctx context.Context, path string) (*AudioDecoder, error) {
 		return nil, err
 	}
 	return &AudioDecoder{
-		path: path, ctx: ctx, cancel: token, release: release, in: in, info: info, identity: identity,
+		path: path, ctx: ctx, cancel: token, release: release, in: in, info: info, audio: audio, identity: identity,
 		length: sampleIndex(info.Duration, info.Rate), done: make(chan struct{}),
 	}, nil
 }
 
-func openAudioInput(ctx context.Context, path string, token *C.CutCancel) (*C.CutInput, Info, error) {
-	in, info, err := open(ctx, path, C.CUT_AUDIO_ONLY, token)
+func openAudioInput(ctx context.Context, path string, token *C.CutCancel, audio AudioChoice) (*C.CutInput, Info, error) {
+	in, info, err := open(ctx, path, C.CUT_AUDIO_ONLY, token, audio)
 	if err == nil && info.Channels > 2 {
 		// Mygo's mixer takes up to two channels. Mix surround channels
 		// before handing it PCM so center-channel dialogue remains audible.
@@ -129,7 +134,7 @@ func (d *AudioDecoder) restart() error {
 	if err := d.identity.verify(d.path); err != nil {
 		return err
 	}
-	in, info, err := openAudioInput(d.ctx, d.path, d.cancel)
+	in, info, err := openAudioInput(d.ctx, d.path, d.cancel, d.audio)
 	if err != nil {
 		return err
 	}
@@ -137,7 +142,7 @@ func (d *AudioDecoder) restart() error {
 		C.cut_close(in)
 		return err
 	}
-	if info.Rate != d.info.Rate || info.Channels != d.info.Channels || info.Duration != d.info.Duration {
+	if !sameMediaClock(info, d.info) {
 		C.cut_close(in)
 		return errors.New("素材已改变，请先重新过滤")
 	}

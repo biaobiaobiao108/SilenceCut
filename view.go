@@ -151,6 +151,8 @@ func (a *app) toolbar(c *ui.Context) {
 						a.chooseNewProjectPath(nil)
 					}
 				})
+				iconButton(c.Key("commands-button"), iconCommand, "命令面板", !a.picking, false, a.openCommands).
+					Description("Alt+/（macOS 为 ⌘/）")
 			})
 			ui.Spacer(c)
 			button := iconButton(c.Key("settings-button"), iconSliders, "过滤设置", true, a.settingsOpen,
@@ -170,8 +172,8 @@ func (a *app) toolbar(c *ui.Context) {
 			if open && !a.settingsOpen {
 				button.Focus()
 			}
-			exportAction(c.Key("export-media"), !a.busy() && a.canExport(), a.chooseExport).
-				Label("导出合并媒体").Description("每个素材导出一个文件，只拼接保留片段")
+			exportAction(c.Key("export-media"), a.exportScopeLabel(), !a.busy() && a.canExport(), a.chooseExport).
+				Description("为每个可导出素材生成一个文件，只拼接保留片段")
 		})
 	})
 }
@@ -319,7 +321,7 @@ func (a *app) assetPathItems(m *ui.Menu, item *asset) {
 	}
 	if m.Item("复制路径").Chosen() {
 		mygo.Clipboard.WriteText(item.path)
-		a.status = "已复制素材路径"
+		a.notice("已复制素材路径")
 	}
 }
 
@@ -348,7 +350,24 @@ func (a *app) editor(c *ui.Context, dragging bool) {
 				ui.Textf(c, "%g kHz · %d 声道", float64(item.info.Rate)/1000, item.info.Channels).FontSize(12).TextColor(subtle)
 			}
 		})
+		a.previewTrackNotice(c, item)
 		a.timeline(c)
+	})
+}
+
+func (a *app) previewTrackNotice(c *ui.Context, item *asset) {
+	if item == nil || !item.info.Video || a.previewWarning == "" && !a.previewAudioOnly {
+		return
+	}
+	ui.Row(c.Key("preview-track-notice")).Height(26).AlignItems(ui.Center).Gap(8).Children(func() {
+		message := a.previewWarning
+		action := "仅试听所选音轨"
+		if a.previewAudioOnly {
+			message = "正在仅试听项目所选音轨"
+			action = "返回视频预览"
+		}
+		ui.Text(c, message).FontSize(12).TextColor(muted).Grow(1).SingleLine().Ellipsis("…")
+		textAction(c.Key("toggle-preview-audio"), action, !a.busy(), a.togglePreviewAudioOnly)
 	})
 }
 
@@ -566,18 +585,16 @@ func (a *app) history(redo bool) {
 	} else {
 		return
 	}
+	a.selected.syncHistoryState()
 	a.markProject()
 }
 
 func (a *app) activity(c *ui.Context) {
-	openNotice := ""
-	if left := time.Until(a.openNoticeUntil); left > 0 {
-		openNotice = "当前操作进行中，请稍后再次打开项目"
-		c.After(left)
-	}
+	a.expireNotice(c)
 	pending := slices.ContainsFunc(a.assets, func(item *asset) bool { return item.pendingLoad })
 	errorCount, _ := a.errorReport()
-	if a.cancel == nil && a.status == "" && openNotice == "" && a.publishedDir == "" && !pending && errorCount == 0 {
+	hasLaunch := a.pendingProject != "" || len(a.pendingAssets) > 0
+	if a.cancel == nil && !a.sourceJob && !a.projectSaving && a.status == "" && !hasLaunch && a.publishedDir == "" && !pending && errorCount == 0 {
 		return
 	}
 	ui.Row(c.Key("activity")).AlignItems(ui.Center).Gap(8).Shrink(0).Height(controlHeight).Children(func() {
@@ -588,17 +605,30 @@ func (a *app) activity(c *ui.Context) {
 			}
 			ui.Text(c.Key("job-status"), job).FontSize(12).Role(ui.RoleStatus)
 			ui.Progress(c, a.progress).Grow(1)
-			if openNotice != "" {
-				ui.Text(c.Key("open-notice"), openNotice).FontSize(12).TextColor(muted).Role(ui.RoleStatus)
+			if hasLaunch {
+				ui.Text(c.Key("open-notice"), "已保留系统打开请求").FontSize(12).TextColor(muted).Role(ui.RoleStatus)
 			}
 			ui.Textf(c, "%.0f%%", a.progress*100).FontSize(12).TextColor(muted)
 			textAction(c.Key("cancel"), "取消", !a.canceling, a.cancelJob)
 			return
 		}
-		status := a.status
-		if openNotice != "" {
-			status = openNotice
+		if a.sourceJob {
+			job := "正在读取其余素材"
+			if a.sourceSelected {
+				job = "正在读取项目素材"
+			}
+			ui.Text(c.Key("source-status"), job).FontSize(12).Role(ui.RoleStatus)
+			ui.Progress(c, a.sourceProgress).Grow(1)
+			ui.Textf(c, "%.0f%%", a.sourceProgress*100).FontSize(12).TextColor(muted)
+			textAction(c.Key("cancel-sources"), "取消", true, a.cancelProjectSources)
+			return
 		}
+		if a.projectSaving {
+			ui.Text(c.Key("save-status"), "正在保存项目").FontSize(12).Role(ui.RoleStatus)
+			ui.Spacer(c).Grow(1)
+			return
+		}
+		status := a.status
 		if status != "" {
 			ui.Text(c.Key("job-status"), status).Grow(1).FontSize(12).TextColor(muted).
 				SingleLine().Ellipsis("…").Role(ui.RoleStatus)
@@ -606,7 +636,13 @@ func (a *app) activity(c *ui.Context) {
 			ui.Spacer(c).Grow(1)
 		}
 		if pending {
-			textAction(c.Key("resume-sources"), "继续读取素材", !a.busy(), a.resumeProjectSources)
+			textAction(c.Key("resume-sources"), "继续读取素材", !a.busy() && !a.sourceJob, a.resumeProjectSources)
+		}
+		if a.pendingProject != "" {
+			textAction(c.Key("open-pending-project"), "打开该项目", !a.busy(), a.openPendingProject)
+		}
+		if len(a.pendingAssets) > 0 {
+			textAction(c.Key("add-pending-assets"), "导入已保留素材", !a.busy(), a.addPendingAssets)
 		}
 		if errorCount > 0 {
 			textAction(c.Key("error-details"), "查看错误详情", !a.busy(), a.showAllAssetErrors)
@@ -619,6 +655,21 @@ func (a *app) activity(c *ui.Context) {
 			})
 		}
 	})
+}
+
+func (a *app) expireNotice(c *ui.Context) {
+	if a.noticeUntil.IsZero() {
+		return
+	}
+	if delay := time.Until(a.noticeUntil); delay > 0 {
+		c.After(delay)
+		return
+	}
+	if a.status == a.noticeText {
+		a.status = ""
+	}
+	a.noticeUntil = time.Time{}
+	a.noticeText = ""
 }
 
 func clock(us int64) string {

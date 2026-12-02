@@ -35,6 +35,7 @@ var (
 	iconSave    = editorIcon(`<path d="M5 4h11l3 3v13H5zM8 4v6h8V4M8 20v-6h8v6"/>`)
 	iconExport  = editorIcon(`<path d="M12 15V4m-4 4 4-4 4 4M5 13v6h14v-6"/>`)
 	iconSliders = editorIcon(`<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2" fill="currentColor" stroke="none"/><circle cx="15" cy="17" r="2" fill="currentColor" stroke="none"/>`)
+	iconCommand = editorIcon(`<circle cx="10.5" cy="10.5" r="5.5"/><path d="m14.5 14.5 5 5M8 9h5M8 12h3"/>`)
 )
 
 func iconButton(c *ui.Context, icon *ui.SVG, label string, enabled, primary bool, action func()) ui.Element {
@@ -68,8 +69,7 @@ func textAction(c *ui.Context, label string, enabled bool, action func()) ui.Ele
 	return button
 }
 
-func exportAction(c *ui.Context, enabled bool, action func()) ui.Element {
-	const label = "导出成片"
+func exportAction(c *ui.Context, label string, enabled bool, action func()) ui.Element {
 	color := actionColor(enabled, false)
 	button := flatAction(c, label, enabled, action).Padding(0, 12).Shrink(0).
 		BorderColor(border).BorderWidth(1).TextColor(color)

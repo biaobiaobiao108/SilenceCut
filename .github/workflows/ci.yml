@@ -38,7 +38,10 @@ jobs:
         shell: msys2 {0}
         run: |
           set -eu
+          started=$(date +%s)
           sh scripts/build-ffmpeg.sh
+          elapsed=$(($(date +%s) - started))
+          echo "Windows FFmpeg SDK build: ${elapsed}s" >> "$(cygpath -u "$GITHUB_STEP_SUMMARY")"
           sdk=$(cygpath -m "$PWD/.ffmpeg/mingw32-x86_64")
           export PATH="$PWD/.ffmpeg/mingw32-x86_64/bin:$PATH"
           export CGO_ENABLED=1
@@ -62,7 +65,11 @@ jobs:
         run: brew install ffmpeg
       - name: Build FFmpeg SDK and check Go code
         run: |
+          set -eu
+          started=$(date +%s)
           sh scripts/build-ffmpeg.sh
+          elapsed=$(($(date +%s) - started))
+          echo "macOS FFmpeg SDK build: ${elapsed}s" >> "$GITHUB_STEP_SUMMARY"
           sdk="$PWD/.ffmpeg/darwin-arm64"
           export CGO_ENABLED=1
           export CGO_CFLAGS="'-I$sdk/include'"

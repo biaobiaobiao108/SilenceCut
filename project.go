@@ -24,6 +24,7 @@ import (
 )
 
 const projectExt = ".silencecut"
+const projectVersion = 2
 
 var projectTypes = []mygo.FileFilter{{Name: "SilenceCut 项目", Extensions: []string{"silencecut"}}}
 
@@ -42,13 +43,14 @@ func stampOf(file os.FileInfo) sourceStamp {
 }
 
 type projectAsset struct {
-	Path      string            `json:"path"`
-	Source    sourceStamp       `json:"source"`
-	Info      media.Info        `json:"media"`
-	Automatic float64           `json:"automatic_threshold"`
-	Settings  timeline.Settings `json:"settings"`
-	Filtered  []timeline.Clip   `json:"filtered"`
-	Clips     []timeline.Clip   `json:"clips"`
+	Path        string            `json:"path"`
+	Source      sourceStamp       `json:"source"`
+	Info        media.Info        `json:"media"`
+	Automatic   float64           `json:"automatic_threshold"`
+	Settings    timeline.Settings `json:"settings"`
+	Filtered    []timeline.Clip   `json:"filtered"`
+	Clips       []timeline.Clip   `json:"clips"`
+	legacyAudio bool
 }
 
 type projectDocument struct {
@@ -73,7 +75,7 @@ type projectDocument struct {
 func (a *app) snapshot(path string) projectDocument {
 	opts := a.projectOptions()
 	doc := projectDocument{
-		Version: 1, Preset: opts.preset, Level: opts.level, Before: opts.before, After: opts.after,
+		Version: projectVersion, Preset: opts.preset, Level: opts.level, Before: opts.before, After: opts.after,
 		Ends: opts.ends, OriginalPreview: a.originalPreview,
 		Selected: slices.Index(a.assets, a.selected), Position: a.position, ViewStart: a.viewStart, ViewLength: a.viewLength,
 		Selection: a.selection,
@@ -150,15 +152,19 @@ func readProjectVersion(path string) (projectDocument, string, error) {
 	if err := decoder.Decode(new(json.RawMessage)); err != io.EOF {
 		return doc, "", errors.New("项目文件含有多余内容")
 	}
-	if doc.Version != 1 {
+	if doc.Version != 1 && doc.Version != projectVersion {
 		return doc, "", fmt.Errorf("不支持项目文件版本 %d", doc.Version)
 	}
-	for _, item := range doc.Assets {
+	legacy := doc.Version == 1
+	doc.Version = projectVersion
+	for i := range doc.Assets {
+		item := &doc.Assets[i]
 		if item.Path == "" || item.Info.Duration < 0 || item.Info.Duration > int64((1<<63-1)/time.Microsecond) ||
 			item.Info.Duration > 0 && (item.Info.Rate <= 0 || item.Info.Channels <= 0) ||
 			!validProjectClips(item.Clips, item.Info.Duration) || !validProjectClips(item.Filtered, item.Info.Duration) {
 			return doc, "", fmt.Errorf("素材记录无效 · %s", item.Path)
 		}
+		item.legacyAudio = legacy
 	}
 	doc.optionsRepaired = normalizeProjectOptions(&doc)
 	if err := validProjectDocument(doc); err != nil {
@@ -272,18 +278,29 @@ func validProjectClips(clips []timeline.Clip, duration int64) bool {
 }
 
 type projectState struct {
-	projectPath     string
-	projectRevision string
-	projectDirty    bool
-	savedOpts       filterOptions
-	projectNotice   string
-	closeApproved   bool
-	closePending    bool
-	recovery        *recoveryFile
-	recoveryAt      time.Time
-	recoveryWriting bool
-	recoveryPending bool
-	recoverySeq     uint64
+	projectPath           string
+	projectRevision       string
+	projectDirty          bool
+	projectEpoch          uint64
+	projectVersion        uint64
+	projectSaving         bool
+	savePending           bool
+	savePendingCall       func()
+	savedOpts             filterOptions
+	projectNotice         string
+	closeApproved         bool
+	closePending          bool
+	recovery              *recoveryFile
+	recoveryAt            time.Time
+	recoveryWriting       bool
+	recoveryPending       bool
+	recoverySeq           uint64
+	sourceSeq             uint64
+	sourceCancel          context.CancelFunc
+	sourceJob             bool
+	sourceSelected        bool
+	sourceLoadingSelected bool
+	sourceProgress        float64
 }
 
 func (a *app) markProject() {
@@ -292,6 +309,7 @@ func (a *app) markProject() {
 	}
 	if a.projectPath != "" || len(a.assets) > 0 || a.projectDirty {
 		a.projectDirty = true
+		a.projectVersion++
 		a.scheduleRecovery()
 	}
 }
@@ -623,22 +641,69 @@ func (a *app) chooseSaveProject(done func()) {
 		return
 	}
 	if a.projectPath != "" {
-		err := a.saveProject(a.projectPath, false)
-		switch {
-		case errors.Is(err, errProjectConflict):
-			a.projectPrompt("项目文件已改变", "当前编辑仍在工作区。请另存为新项目。", []string{"另存为…", "取消"}, func(choice int) {
-				if choice == 0 {
-					a.chooseNewProjectPath(done)
-				}
-			})
-		case err != nil:
-			a.status = "无法保存项目 · " + err.Error()
-		case done != nil:
-			done()
-		}
+		a.saveProjectAsync(a.projectPath, false, func(err error) {
+			switch {
+			case errors.Is(err, errProjectConflict):
+				a.projectPrompt("项目文件已改变", "当前编辑仍在工作区。请另存为新项目。", []string{"另存为…", "取消"}, func(choice int) {
+					if choice == 0 {
+						a.chooseNewProjectPath(done)
+					}
+				})
+			case err != nil:
+				a.status = "无法保存项目 · " + err.Error()
+			case done != nil:
+				done()
+			}
+		})
 		return
 	}
 	a.chooseNewProjectPath(done)
+}
+
+func (a *app) saveProjectAsync(path string, create bool, done func(error)) {
+	if a.projectSaving {
+		a.savePending = true
+		a.savePendingCall = func() { a.saveProjectAsync(path, create, done) }
+		return
+	}
+	path, err := filepath.Abs(path)
+	if err != nil {
+		done(err)
+		return
+	}
+	epoch, version := a.projectEpoch, a.projectVersion
+	doc := a.snapshot(path)
+	expectedRevision := a.projectRevision
+	publish := createProject
+	if !create {
+		publish = func(from, to string) error {
+			return replaceProjectVersion(from, to, expectedRevision)
+		}
+	}
+	a.projectSaving = true
+	a.async(func() {
+		revision, err := saveProjectFile(path, doc, publish)
+		if a.win == nil {
+			return
+		}
+		a.win.Update(func() {
+			a.projectSaving = false
+			if !a.closing && err == nil && a.applySavedProject(epoch, version, path, revision) {
+				a.notice("已保存项目 · " + filepath.Base(path))
+			} else if !a.closing && err != nil && !errors.Is(err, errProjectConflict) {
+				a.status = "无法保存项目 · " + err.Error()
+			}
+			if done != nil {
+				done(err)
+			}
+			if a.savePending {
+				next := a.savePendingCall
+				a.savePending, a.savePendingCall = false, nil
+				next()
+			}
+			a.win.Invalidate()
+		})
+	})
 }
 
 func (a *app) saveProject(path string, create bool) error {
@@ -673,6 +738,60 @@ func (a *app) saveProjectAs(path, overwriteRevision string) error {
 	}
 	a.finishProjectSave(path, revision)
 	return nil
+}
+
+func (a *app) saveProjectAsAsync(path, overwriteRevision string, done func(error)) {
+	if a.projectSaving {
+		a.savePending = true
+		a.savePendingCall = func() { a.saveProjectAsAsync(path, overwriteRevision, done) }
+		return
+	}
+	path, err := filepath.Abs(path)
+	if err != nil {
+		done(err)
+		return
+	}
+	epoch, version := a.projectEpoch, a.projectVersion
+	doc := a.snapshot(path)
+	a.projectSaving = true
+	a.async(func() {
+		revision, err := saveProjectFile(path, doc, func(from, to string) error {
+			return publishProjectAs(from, to, overwriteRevision)
+		})
+		if a.win == nil {
+			return
+		}
+		a.win.Update(func() {
+			a.projectSaving = false
+			if !a.closing && err == nil && a.applySavedProject(epoch, version, path, revision) {
+				a.notice("已保存项目 · " + filepath.Base(path))
+			} else if !a.closing && err != nil {
+				a.status = "无法保存项目 · " + err.Error()
+			}
+			if done != nil {
+				done(err)
+			}
+			if a.savePending {
+				next := a.savePendingCall
+				a.savePending, a.savePendingCall = false, nil
+				next()
+			}
+			a.win.Invalidate()
+		})
+	})
+}
+
+func (a *app) applySavedProject(epoch, version uint64, path, revision string) bool {
+	if epoch != a.projectEpoch {
+		return false
+	}
+	a.projectPath, a.projectRevision = path, revision
+	if version == a.projectVersion {
+		a.projectDirty = false
+		a.clearRecovery()
+	}
+	a.refreshProjectTitle()
+	return true
 }
 
 func publishProjectAs(from, to, overwriteRevision string) error {
@@ -730,38 +849,47 @@ func projectSavePath(path string) string {
 func (a *app) saveNewProjectPath(selected string, done func()) {
 	path := projectSavePath(selected)
 	appended := path != selected
-	revision := ""
-	if _, err := os.Stat(path); err == nil {
+	a.picking = true
+	a.async(func() {
+		revision := ""
+		exists := false
 		var err error
-		revision, err = projectRevision(path)
-		if err != nil {
-			a.status = "无法保存项目 · " + err.Error()
-			return
+		if _, statErr := os.Stat(path); statErr == nil {
+			exists = true
+			revision, err = projectRevision(path)
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			err = statErr
 		}
-		if appended {
-			a.projectPrompt("覆盖已有项目？", filepath.Base(path)+" 已存在，保存会替换其中内容。",
-				[]string{"覆盖", "取消"}, func(choice int) {
-					if choice == 0 {
-						a.finishProjectAs(path, revision, done)
-					}
-				})
-			return
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		a.status = "无法保存项目 · " + err.Error()
-		return
-	}
-	a.finishProjectAs(path, revision, done)
+		a.win.Update(func() {
+			a.picking = false
+			if a.closing {
+				return
+			}
+			if err != nil {
+				a.status = "无法保存项目 · " + err.Error()
+				return
+			}
+			finish := func() { a.finishProjectAs(path, revision, done) }
+			if exists && appended {
+				a.projectPrompt("覆盖已有项目？", filepath.Base(path)+" 已存在，保存会替换其中内容。",
+					[]string{"覆盖", "取消"}, func(choice int) {
+						if choice == 0 {
+							finish()
+						}
+					})
+				return
+			}
+			finish()
+		})
+	})
 }
 
 func (a *app) finishProjectAs(path, revision string, done func()) {
-	if err := a.saveProjectAs(path, revision); err != nil {
-		a.status = "无法保存项目 · " + err.Error()
-		return
-	}
-	if done != nil {
-		done()
-	}
+	a.saveProjectAsAsync(path, revision, func(err error) {
+		if err == nil && done != nil {
+			done()
+		}
+	})
 }
 
 func isProject(path string) bool { return strings.EqualFold(filepath.Ext(path), projectExt) }
@@ -800,13 +928,39 @@ func (a *app) openProject(path string) {
 		return
 	}
 	a.guardProject(func() {
-		doc, revision, err := readProjectVersion(path)
-		if err != nil {
-			a.status = "无法打开项目 · " + err.Error()
-			return
-		}
-		a.loadProject(doc, path, revision, false)
+		a.readAndLoadProject(path, false)
 	})
+}
+
+func (a *app) readAndLoadProject(path string, recovered bool) {
+	a.picking = true
+	a.async(func() {
+		doc, revision, err := readProjectVersion(path)
+		a.win.Update(func() {
+			a.picking = false
+			if a.closing {
+				return
+			}
+			if err != nil {
+				a.status = "无法打开项目 · " + err.Error()
+				return
+			}
+			a.loadProject(doc, path, revision, recovered)
+		})
+	})
+}
+
+func (a *app) openProjectNow(path string) error {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	doc, revision, err := readProjectVersion(path)
+	if err != nil {
+		return err
+	}
+	a.loadProject(doc, path, revision, false)
+	return nil
 }
 
 func (a *app) refreshProjectTitle() {
@@ -821,9 +975,12 @@ func (a *app) refreshProjectTitle() {
 }
 
 func (a *app) loadProject(doc projectDocument, path, revision string, recovered bool) {
+	a.cancelProjectSources()
 	a.closePreview()
 	a.clearRecovery()
 	a.projectPath, a.projectRevision, a.projectDirty = path, revision, recovered
+	a.projectEpoch++
+	a.projectVersion++
 	a.refreshProjectTitle()
 	a.assets, a.selected = nil, nil
 	a.opts = filterOptions{preset: doc.Preset, level: doc.Level, before: doc.Before, after: doc.After, ends: doc.Ends}
@@ -842,7 +999,10 @@ func (a *app) loadProject(doc projectDocument, path, revision string, recovered 
 		item := &asset{
 			path: source, name: filepath.Base(source), source: saved.Source, info: saved.Info,
 			automatic: saved.Automatic, settings: saved.Settings, filtered: saved.Filtered,
-			history: timeline.History{Clips: saved.Clips}, offline: true, pendingLoad: true, issue: "待读取素材",
+			history: timeline.History{
+				Clips: saved.Clips, Filtered: saved.Filtered, Settings: saved.Settings, Automatic: saved.Automatic,
+			},
+			offline: true, pendingLoad: true, issue: "待读取素材", legacyAudio: saved.legacyAudio,
 		}
 		a.assets = append(a.assets, item)
 	}
@@ -871,7 +1031,7 @@ func (a *app) loadProject(doc projectDocument, path, revision string, recovered 
 }
 
 func (a *app) resumeProjectSources() {
-	if a.busy() {
+	if a.sourceJob || a.sourceLoadingSelected {
 		return
 	}
 	var pending []*asset
@@ -881,16 +1041,33 @@ func (a *app) resumeProjectSources() {
 		}
 	}
 	if len(pending) > 0 {
-		a.loadProjectSources(pending, "")
+		a.loadProjectSources(projectSourceOrder(pending, a.selected), "")
 	}
+}
+
+func projectSourceOrder(items []*asset, selected *asset) []*asset {
+	order := slices.Clone(items)
+	if i := slices.Index(order, selected); i > 0 {
+		order = append([]*asset{selected}, slices.Delete(order, i, i+1)...)
+	}
+	return order
 }
 
 // A relink accepts a new source explicitly. Its clock must match the saved
 // cuts. A separate refilter action can replace cuts for a changed duration.
 func (a *app) loadProjectSources(items []*asset, relink string) {
-	ctx := a.begin("读取项目素材")
+	a.cancelProjectSources()
+	if len(items) == 0 {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.sourceCancel = cancel
+	a.sourceSeq++
+	seq := a.sourceSeq
+	a.sourceJob = true
+	a.sourceSelected = slices.Contains(items, a.selected) && a.selected != nil && a.selected.pendingLoad
+	a.sourceProgress = 0
 	a.async(func() {
-		report := a.report()
 		var bad int
 		for i, item := range items {
 			if ctx.Err() != nil {
@@ -900,8 +1077,12 @@ func (a *app) loadProjectSources(items []*asset, relink string) {
 			if relink != "" {
 				source = relink
 			}
-			file, info, peaks, automatic, err := inspectProjectSource(ctx, source, item.source, item.info, relink != "", func(f float64) {
-				report((float64(i) + f) / float64(len(items)))
+			file, info, peaks, automatic, err := inspectProjectSource(ctx, source, item.source, item.info, relink != "", item.legacyAudio, func(f float64) {
+				a.win.Update(func() {
+					if !a.closing && a.sourceSeq == seq {
+						a.sourceProgress = (float64(i) + f) / float64(len(items))
+					}
+				})
 			})
 			if ctx.Err() != nil {
 				break
@@ -911,33 +1092,51 @@ func (a *app) loadProjectSources(items []*asset, relink string) {
 			}
 			wave := timeline.BuildWaveform(peaks)
 			a.win.Update(func() {
-				if a.closing {
+				if a.closing || a.sourceSeq != seq {
 					return
 				}
 				item.pendingLoad = false
 				if err != nil {
 					item.issue, item.offline = err.Error(), true
-					return
+				} else {
+					item.path, item.name, item.file, item.source = source, filepath.Base(source), file, stampOf(file)
+					item.info, item.peaks, item.waveform = info, peaks, wave
+					item.waveRevision++
+					item.legacyAudio = false
+					item.issue, item.offline, item.exportIssue = "", false, ""
+					if len(item.history.Clips) == 0 {
+						// A crash can interrupt the first analysis. The user can retry it.
+						item.info = media.Info{}
+						item.issue = "首次过滤未完成，请重新过滤"
+					}
+					if relink != "" {
+						item.automatic = automatic
+						item.history.Automatic = automatic
+						a.markProject()
+					}
 				}
-				item.path, item.name, item.file, item.source = source, filepath.Base(source), file, stampOf(file)
-				item.info, item.peaks, item.waveform = info, peaks, wave
-				item.issue, item.offline, item.exportIssue = "", false, ""
-				if len(item.history.Clips) == 0 {
-					// A crash can interrupt the first analysis. The user can retry it.
-					item.info = media.Info{}
-					item.issue = "首次过滤未完成，请重新过滤"
+				a.sourceProgress = (float64(i) + 1) / float64(len(items))
+				if a.sourceSelected && a.selected == item && !item.pendingLoad {
+					a.sourceLoadingSelected = false
+					if !item.offline && item.info.Duration > 0 {
+						a.openPreview(item)
+					}
 				}
-				if relink != "" {
-					item.automatic = automatic
-					a.markProject()
+				if a.selected == item && a.player == nil && !item.offline && item.info.Duration > 0 {
+					a.openPreview(item)
 				}
+				a.win.Invalidate()
 			})
 		}
 		a.win.Update(func() {
-			if a.closing {
+			if a.closing || a.sourceSeq != seq {
 				return
 			}
-			if a.player == nil && a.selected != nil && a.selected.file != nil && !a.selected.offline && a.selected.info.Duration > 0 {
+			a.sourceJob = false
+			a.sourceSelected = false
+			a.sourceCancel = nil
+			if a.player == nil && a.selected != nil && a.selected.file != nil && !a.selected.offline &&
+				a.selected.info.Duration > 0 {
 				a.openPreview(a.selected)
 			}
 			status := "已读取项目素材"
@@ -950,12 +1149,26 @@ func (a *app) loadProjectSources(items []*asset, relink string) {
 				status += " · " + a.projectNotice
 				a.projectNotice = ""
 			}
-			a.end(status)
+			if a.cancel == nil {
+				a.status = status
+			}
+			a.win.Invalidate()
 		})
 	})
 }
 
-func inspectProjectSource(ctx context.Context, source string, expectedStamp sourceStamp, expected media.Info, relink bool, progress media.Progress) (os.FileInfo, media.Info, []timeline.Peak, float64, error) {
+func (a *app) cancelProjectSources() {
+	a.sourceSeq++
+	a.sourceJob = false
+	a.sourceSelected = false
+	a.sourceProgress = 0
+	if a.sourceCancel != nil {
+		a.sourceCancel()
+		a.sourceCancel = nil
+	}
+}
+
+func inspectProjectSource(ctx context.Context, source string, expectedStamp sourceStamp, expected media.Info, relink, legacyAudio bool, progress media.Progress) (os.FileInfo, media.Info, []timeline.Peak, float64, error) {
 	before, err := os.Stat(source)
 	if err == nil && !relink && expectedStamp != (sourceStamp{}) && stampOf(before) != expectedStamp {
 		err = errors.New("源文件已改变，请重新定位")
@@ -963,7 +1176,11 @@ func inspectProjectSource(ctx context.Context, source string, expectedStamp sour
 	var info media.Info
 	var peaks []timeline.Peak
 	if err == nil {
-		info, peaks, err = media.Waveform(ctx, source, progress)
+		audio := media.AudioChoiceFor(expected)
+		if legacyAudio {
+			audio = media.FirstAudioChoice()
+		}
+		info, peaks, err = media.WaveformChoice(ctx, source, progress, audio)
 	}
 	if err != nil {
 		return nil, media.Info{}, nil, 0, err
@@ -976,7 +1193,8 @@ func inspectProjectSource(ctx context.Context, source string, expectedStamp sour
 		return nil, media.Info{}, nil, 0, errors.New("素材在读取期间已改变，请重新定位")
 	}
 	if expected.Duration != 0 && (info.Duration != expected.Duration || info.Video != expected.Video ||
-		info.Rate != expected.Rate || info.Channels != expected.Channels) {
+		info.Rate != expected.Rate || info.Channels != expected.Channels ||
+		!legacyAudio && expected.AudioTrackID != 0 && info.AudioTrackID != expected.AudioTrackID) {
 		return nil, media.Info{}, nil, 0, errors.New("素材参数与项目不同")
 	}
 	var automatic float64

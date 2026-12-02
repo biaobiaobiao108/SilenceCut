@@ -45,10 +45,87 @@ try {
     if ($openCommand -cne ('"{0}\SilenceCut.exe" "%1"' -f $installPath)) {
         throw "Unexpected project open command: $openCommand"
     }
+
+    $fixture = Join-Path $root 'fixture'
+    $output = Join-Path $fixture 'output'
+    New-Item -ItemType Directory -Path $fixture | Out-Null
+    $rate = 48000
+    $samples = 2 * $rate
+    $data = New-Object byte[] ($samples * 2)
+    for ($i = 0; $i -lt $samples; $i++) {
+        $audible = $i -lt 38400 -or $i -ge 57600
+        $sample = if ($audible) {
+            [int16](12000 * [Math]::Sin(2 * [Math]::PI * 440 * $i / $rate))
+        } else {
+            [int16]0
+        }
+        [BitConverter]::GetBytes($sample).CopyTo($data, $i * 2)
+    }
+    $wav = New-Object byte[] (44 + $data.Length)
+    [Text.Encoding]::ASCII.GetBytes('RIFF').CopyTo($wav, 0)
+    [BitConverter]::GetBytes([uint32](36 + $data.Length)).CopyTo($wav, 4)
+    [Text.Encoding]::ASCII.GetBytes('WAVEfmt ').CopyTo($wav, 8)
+    [BitConverter]::GetBytes([uint32]16).CopyTo($wav, 16)
+    [BitConverter]::GetBytes([uint16]1).CopyTo($wav, 20)
+    [BitConverter]::GetBytes([uint16]1).CopyTo($wav, 22)
+    [BitConverter]::GetBytes([uint32]$rate).CopyTo($wav, 24)
+    [BitConverter]::GetBytes([uint32]($rate * 2)).CopyTo($wav, 28)
+    [BitConverter]::GetBytes([uint16]2).CopyTo($wav, 32)
+    [BitConverter]::GetBytes([uint16]16).CopyTo($wav, 34)
+    [Text.Encoding]::ASCII.GetBytes('data').CopyTo($wav, 36)
+    [BitConverter]::GetBytes([uint32]$data.Length).CopyTo($wav, 40)
+    $data.CopyTo($wav, 44)
+    [IO.File]::WriteAllBytes((Join-Path $fixture 'smoke.wav'), $wav)
+    $clips = @(
+        @{ Start = 0; End = 800000; Keep = $true },
+        @{ Start = 800000; End = 1200000; Keep = $false },
+        @{ Start = 1200000; End = 2000000; Keep = $true }
+    )
+    $project = @{
+        version = 2
+        assets = @(@{
+            path = 'smoke.wav'
+            media = @{
+                Duration = 2000000; Rate = 48000; Channels = 1; Video = $false
+                Width = 0; Height = 0; AudioTrack = 0; AudioTrackID = 0; AudioDefault = $false
+            }
+            automatic_threshold = -40
+            settings = @{
+                Threshold = -40; Before = 0; After = 0; OnlyEnds = $false; MinPause = 0; BreathMargin = 0
+            }
+            filtered = $clips
+            clips = $clips
+        })
+        preset = '中等'
+        level = '-40'
+        before = '0.10'
+        after = '0.10'
+        only_ends = $false
+        original_preview = $false
+        selected = 0
+        position = 0
+        view_start = 0
+        view_length = 2000000
+        selection = @{ Start = 0; End = 0 }
+    }
+    $projectPath = Join-Path $fixture 'smoke.silencecut'
+    $project | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $projectPath -Encoding utf8
+    $smoke = Start-Process -FilePath (Join-Path $installPath 'SilenceCut.exe') -ArgumentList @(
+        '--install-smoke', "`"$projectPath`"", "`"$output`""
+    ) -WindowStyle Hidden -Wait -PassThru
+    if ($smoke.ExitCode -ne 0) {
+        throw "Installed application media smoke test returned $($smoke.ExitCode)"
+    }
+    $exported = Join-Path $output 'smoke.wav'
+    if (!(Test-Path -LiteralPath $exported -PathType Leaf) -or (Get-Item -LiteralPath $exported).Length -le 44) {
+        throw 'Installed application did not export a readable smoke-test file.'
+    }
+
     $previousPath = $env:PATH
     try {
         $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-        $app = Start-Process -FilePath (Join-Path $installPath 'SilenceCut.exe') -WorkingDirectory $root -WindowStyle Hidden -PassThru
+        $app = Start-Process -FilePath (Join-Path $installPath 'SilenceCut.exe') -ArgumentList "`"$projectPath`"" `
+            -WorkingDirectory $fixture -WindowStyle Hidden -PassThru
     } finally {
         $env:PATH = $previousPath
     }

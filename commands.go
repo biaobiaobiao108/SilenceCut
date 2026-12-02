@@ -59,9 +59,11 @@ func (a *app) paletteActions() []paletteAction {
 		add("mode", modeLabel, "原始 过滤后 切换 试听 preview", canEdit, 0, 0, func() { a.setPreviewMode(!a.originalPreview) }),
 		add("undo", "撤销", "undo", canEdit && item.history.CanUndo(), ui.Cmd, ui.KeyZ, func() { a.history(false) }),
 		add("redo", "重做", "redo", canEdit && item.history.CanRedo(), ui.Cmd|ui.Shift, ui.KeyZ, func() { a.history(true) }),
+		add("invert", "反转短段", "反转 短段 invert", canEdit && a.position < item.info.Duration, 0, 0, a.invertAtPlayhead),
+		add("sample", "采集游标处音量", "采集 音量 阈值 sample threshold", canEdit && len(item.peaks) > 0, 0, 0, a.sampleThreshold),
 		add("filter", a.refilterLabel(), "重新过滤 应用设置 静音 filter", !busy && item != nil, 0, 0, func() { a.requestFilter([]*asset{item}) }),
-		add("export", "导出合并媒体", "导出成片 export", !busy && a.canExport(), 0, 0, a.chooseExport),
-		add("export-selection", "导出选中区域…", "导出 选区 export selection", !busy && hasSelection && !item.offline && item.issue == "", 0, 0, a.chooseSelectionExport),
+		add("export", a.exportScopeLabel(), "导出成片 全部素材 export", !busy && a.canExport(), 0, 0, a.chooseExport),
+		add("export-selection", "导出原始选区…", "导出 选区 原始选区 export selection", !busy && hasSelection && !item.offline && item.issue == "", 0, 0, a.chooseSelectionExport),
 	}
 }
 

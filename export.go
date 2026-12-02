@@ -65,7 +65,7 @@ func (a *app) showErrorDetails(message, detail string) {
 				a.status = err.Error()
 			} else if result.Button == 0 {
 				mygo.Clipboard.WriteText(detail)
-				a.status = "已复制错误详情"
+				a.notice("已复制错误详情")
 			}
 		})
 	})
@@ -108,6 +108,19 @@ func (a *app) chooseExport() {
 
 func (a *app) canExport() bool {
 	return slices.ContainsFunc(a.assets, func(item *asset) bool { return a.exportable(item) })
+}
+
+func (a *app) exportScopeLabel() string {
+	var count int
+	for _, item := range a.assets {
+		if a.exportable(item) {
+			count++
+		}
+	}
+	if count == 0 {
+		return "导出全部可导出素材"
+	}
+	return fmt.Sprintf("导出全部可导出素材 (%d)", count)
 }
 
 func (a *app) exportable(item *asset) bool {
@@ -181,7 +194,7 @@ func exportAsset(ctx context.Context, item asset, dir string, progress media.Pro
 	if len(spans) == 0 {
 		return 0, nil
 	}
-	_, err := media.Export(ctx, item.path, dir, base+"_已过滤", spans, progress)
+	_, err := media.ExportChoice(ctx, item.path, dir, base+"_已过滤", spans, progress, item.audioChoice())
 	if err != nil {
 		return 0, err
 	}
@@ -203,8 +216,8 @@ func (a *app) chooseSelectionExport() {
 		return
 	}
 	a.pick(mygo.OpenDialogOptions{
-		Parent: a.win, Title: "导出选中区域", DefaultPath: a.outputDir, Directory: true,
-		CreateDirectories: true, ButtonLabel: "导出选中区域",
+		Parent: a.win, Title: "导出原始选区", DefaultPath: a.outputDir, Directory: true,
+		CreateDirectories: true, ButtonLabel: "导出原始选区",
 	}, func(paths []string) { a.exportSelection(item, span, paths[0]) })
 }
 
@@ -215,15 +228,15 @@ func (a *app) exportSelection(item *asset, span timeline.Span, dir string) {
 	a.outputDir = dir
 	item.exportIssue = ""
 	snapshot := *item
-	ctx := a.begin("导出选中区域")
+	ctx := a.begin("导出原始选区")
 	a.async(func() {
 		path, err := exportSelectionAsset(ctx, snapshot, span, dir, a.report())
-		status := "已导出选中区域 · " + filepath.Base(path)
+		status := "已导出原始选区 · " + filepath.Base(path)
 		switch {
 		case errors.Is(err, context.Canceled):
-			status = "已取消导出选中区域"
+			status = "已取消导出原始选区"
 		case err != nil:
-			status = "导出选中区域失败 · " + err.Error()
+			status = "导出原始选区失败 · " + err.Error()
 		}
 		a.win.Update(func() {
 			if a.closing {
@@ -252,5 +265,5 @@ func exportSelectionAsset(ctx context.Context, item asset, span timeline.Span, d
 		return "", errors.New("素材已改变，请先重新过滤")
 	}
 	base := strings.TrimSuffix(item.name, filepath.Ext(item.name))
-	return media.Export(ctx, item.path, dir, base+"_选中区域", []timeline.Span{span}, progress)
+	return media.ExportChoice(ctx, item.path, dir, base+"_原始选区", []timeline.Span{span}, progress, item.audioChoice())
 }
