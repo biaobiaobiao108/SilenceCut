@@ -174,7 +174,7 @@ func TestAudioTrackSelectionIsSharedByWaveformPreviewAndExport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fixture: %v\n%s", err, out)
 	}
-	info, peaks, err := Waveform(t.Context(), source, discardProgress)
+	info, peaks, err := WaveformChoice(t.Context(), source, discardProgress, AudioChoiceFor(Info{}))
 	if err != nil {
 		t.Fatal(err)
 	}

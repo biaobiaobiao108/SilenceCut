@@ -42,6 +42,9 @@ type AudioChoice struct {
 var defaultAudioChoice = AudioChoice{Track: -1}
 
 func AudioChoiceFor(info Info) AudioChoice {
+	if info.Duration == 0 {
+		return defaultAudioChoice
+	}
 	return AudioChoice{Track: info.AudioTrack, ID: info.AudioTrackID}
 }
 
