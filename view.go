@@ -172,8 +172,12 @@ func (a *app) toolbar(c *ui.Context) {
 			if open && !a.settingsOpen {
 				button.Focus()
 			}
-			exportAction(c.Key("export-media"), a.exportScopeLabel(), !a.busy() && a.canExport(), a.chooseExport).
-				Description("为每个可导出素材生成一个文件，只拼接保留片段")
+			exportAction(c, !a.busy() && a.canExportCurrent(), !a.busy() && a.canExport(), a.chooseExportCurrent,
+				func(m *ui.Menu) {
+					if m.Item(a.exportAllLabel() + "…").Disabled(a.busy() || !a.canExport()).Chosen() {
+						a.chooseExportAll()
+					}
+				})
 		})
 	})
 }

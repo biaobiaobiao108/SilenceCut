@@ -248,7 +248,7 @@ func TestWorkspaceLayoutAndEdits(t *testing.T) {
 			if _, open := view.Find("重新过滤"); open {
 				t.Fatal("filter settings are visible by default")
 			}
-			for _, label := range []string{"打开项目", "保存项目", "命令面板", a.exportScopeLabel(), "过滤设置", "音频波形和播放位置", "移除", "撤销"} {
+			for _, label := range []string{"打开项目", "保存项目", "命令面板", "导出操作", "导出当前素材", "更多导出操作", "过滤设置", "音频波形和播放位置", "移除", "撤销"} {
 				r, ok := view.Find(label)
 				if !ok || r.X < 0 || r.Y < 0 || r.W <= 0 || r.H <= 0 ||
 					r.X+r.W > float32(size[0]) || r.Y+r.H > float32(size[1]) {
@@ -326,9 +326,10 @@ func TestTopbarClearsNativeWindowControls(t *testing.T) {
 	view := ui.NewTester(a.view, 930, 690)
 	exportButton := func(disabled bool) {
 		t.Helper()
-		button, ok := view.AccessByRole(ui.RoleButton, a.exportScopeLabel())
-		if !ok || button.Disabled != disabled || button.Bounds.H != controlHeight {
-			t.Fatalf("export disabled=%t: %+v", disabled, button)
+		group, ok := view.AccessByRole(ui.RoleGroup, "导出操作")
+		button, buttonOK := view.AccessByRole(ui.RoleButton, "导出当前素材")
+		if !ok || !buttonOK || group.Bounds.H != controlHeight || button.Disabled != disabled {
+			t.Fatalf("export disabled=%t: group=%+v button=%+v", disabled, group, button)
 		}
 	}
 	exportButton(true)
@@ -349,7 +350,7 @@ func TestTopbarClearsNativeWindowControls(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			view.SetTitleBar(tc.bar)
 			view.Frame()
-			for _, label := range []string{"打开项目", "保存项目", "命令面板", "过滤设置", a.exportScopeLabel()} {
+			for _, label := range []string{"打开项目", "保存项目", "命令面板", "过滤设置", "导出操作", "导出当前素材", "更多导出操作"} {
 				r, ok := view.Find(label)
 				if !ok || r.W <= 0 || r.H <= 0 {
 					t.Fatalf("%s is not visible: %+v", label, r)
@@ -394,8 +395,15 @@ func TestTopbarActionsStayInsidePanelColumns(t *testing.T) {
 	if !ok || settings.X < sideWidth+1 {
 		t.Fatalf("filter settings button is not inside the editor column: %+v", settings)
 	}
-	if r, ok := view.Find(a.exportScopeLabel()); !ok || r.X != settings.X+settings.W+8 || r.X+r.W != width-workspaceInset {
-		t.Fatalf("export button is not aligned at the right of the toolbar: %+v", r)
+	exportCurrent, currentOK := view.AccessByRole(ui.RoleButton, "导出当前素材")
+	exportMore, moreOK := view.AccessByRole(ui.RoleMenuButton, "更多导出操作")
+	exportGroup, groupOK := view.AccessByRole(ui.RoleGroup, "导出操作")
+	current, more := exportCurrent.Bounds, exportMore.Bounds
+	if !currentOK || !moreOK || !groupOK || exportGroup.Bounds.X != settings.X+settings.W+8 ||
+		exportGroup.Bounds.X+exportGroup.Bounds.W != width-workspaceInset || exportGroup.Bounds.H != controlHeight ||
+		current.X != exportGroup.Bounds.X+1 || current.Y != exportGroup.Bounds.Y+1 || current.H != controlHeight-2 ||
+		more.X != current.X+current.W+1 || more.X+more.W != exportGroup.Bounds.X+exportGroup.Bounds.W-1 {
+		t.Fatalf("export control is not aligned at the right of the toolbar: group=%+v current=%+v more=%+v", exportGroup.Bounds, current, more)
 	}
 	a.projectPath = ""
 	view.Frame()
@@ -1248,23 +1256,51 @@ func TestSelectionExportAsset(t *testing.T) {
 	}
 }
 
-func TestExportScopeLabelCountsOnlyExportableAssets(t *testing.T) {
+func TestExportAllLabelCountsOnlyExportableAssets(t *testing.T) {
 	keep := []timeline.Clip{{Span: timeline.Span{End: timeline.Second}, Keep: true}}
 	state := &app{}
-	if label := state.exportScopeLabel(); label != "导出全部可导出素材" {
-		t.Fatalf("empty scope label = %q", label)
+	if label := state.exportAllLabel(); label != "导出全部" {
+		t.Fatalf("empty export-all label = %q", label)
 	}
 	state.assets = []*asset{
 		{history: timeline.History{Clips: keep}},
 		{history: timeline.History{Clips: []timeline.Clip{{Span: timeline.Span{End: timeline.Second}}}}},
 		{issue: "失败", history: timeline.History{Clips: keep}},
 	}
-	if label := state.exportScopeLabel(); label != "导出全部可导出素材 (1)" {
-		t.Fatalf("single scope label = %q", label)
+	if label := state.exportAllLabel(); label != "导出全部（1 个素材）" {
+		t.Fatalf("single export-all label = %q", label)
 	}
 	state.assets = append(state.assets, &asset{history: timeline.History{Clips: keep}})
-	if label := state.exportScopeLabel(); label != "导出全部可导出素材 (2)" {
-		t.Fatalf("multiple scope label = %q", label)
+	if label := state.exportAllLabel(); label != "导出全部（2 个素材）" {
+		t.Fatalf("multiple export-all label = %q", label)
+	}
+}
+
+func TestExportControlsSeparateCurrentAndAll(t *testing.T) {
+	current := &asset{name: "当前.wav", info: media.Info{Duration: 2 * timeline.Second}}
+	other := &asset{
+		name: "其他.wav", info: media.Info{Duration: 2 * timeline.Second},
+		history: timeline.History{Clips: []timeline.Clip{{Span: timeline.Span{End: 2 * timeline.Second}, Keep: true}}},
+	}
+	state := &app{assets: []*asset{current, other}, selected: current, opts: defaultFilterOptions()}
+	view := ui.NewTester(state.view, 930, 690)
+	exportCurrent, _ := view.AccessByRole(ui.RoleButton, "导出当前素材")
+	exportMore, _ := view.AccessByRole(ui.RoleMenuButton, "更多导出操作")
+	if !exportCurrent.Disabled || exportMore.Disabled || state.canExportCurrent() || !state.canExport() {
+		t.Fatalf("current/all availability is wrong: current=%t all=%t", state.canExportCurrent(), state.canExport())
+	}
+	if err := view.Click("更多导出操作"); err != nil {
+		t.Fatal(err)
+	}
+	if menu := view.Menu(); !slices.Equal(menu, []string{"导出全部（1 个素材）…"}) {
+		t.Fatalf("export-all menu = %q", menu)
+	}
+	view.CloseMenu()
+	current.history.Clips = []timeline.Clip{{Span: timeline.Span{End: 2 * timeline.Second}, Keep: true}}
+	view.Frame()
+	exportCurrent, _ = view.AccessByRole(ui.RoleButton, "导出当前素材")
+	if exportCurrent.Disabled || !state.canExportCurrent() {
+		t.Fatal("current export stayed disabled after the selected asset became exportable")
 	}
 }
 

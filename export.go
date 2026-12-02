@@ -87,47 +87,66 @@ func (a *app) showAllAssetErrors() {
 	}
 }
 
-func (a *app) chooseExport() {
+func (a *app) chooseExportCurrent() {
 	if a.busy() {
 		return
 	}
-	count := 0
-	for _, item := range a.assets {
-		if a.exportable(item) {
-			count++
-		}
+	item := a.selected
+	if !a.exportable(item) {
+		return
 	}
+	a.pick(mygo.OpenDialogOptions{
+		Parent: a.win, Title: "导出当前素材", DefaultPath: a.outputDir,
+		Directory: true, CreateDirectories: true, ButtonLabel: "导出",
+	}, func(paths []string) { a.exportItems([]*asset{item}, paths[0]) })
+}
+
+func (a *app) chooseExportAll() {
+	if a.busy() {
+		return
+	}
+	count := a.exportAllCount()
 	if count == 0 {
 		return
 	}
 	a.pick(mygo.OpenDialogOptions{
-		Parent: a.win, Title: fmt.Sprintf("为 %d 个素材选择导出文件夹", count), DefaultPath: a.outputDir,
+		Parent: a.win, Title: fmt.Sprintf("导出全部（%d 个素材）", count), DefaultPath: a.outputDir,
 		Directory: true, CreateDirectories: true, ButtonLabel: fmt.Sprintf("导出 %d 个素材", count),
-	}, func(paths []string) { a.export(paths[0]) })
+	}, func(paths []string) { a.exportItems(a.assets, paths[0]) })
 }
 
 func (a *app) canExport() bool {
 	return slices.ContainsFunc(a.assets, func(item *asset) bool { return a.exportable(item) })
 }
 
-func (a *app) exportScopeLabel() string {
+func (a *app) canExportCurrent() bool {
+	return a.exportable(a.selected)
+}
+
+func (a *app) exportAllCount() int {
 	var count int
 	for _, item := range a.assets {
 		if a.exportable(item) {
 			count++
 		}
 	}
+	return count
+}
+
+func (a *app) exportAllLabel() string {
+	count := a.exportAllCount()
 	if count == 0 {
-		return "导出全部可导出素材"
+		return "导出全部"
 	}
-	return fmt.Sprintf("导出全部可导出素材 (%d)", count)
+	return fmt.Sprintf("导出全部（%d 个素材）", count)
 }
 
 func (a *app) exportable(item *asset) bool {
-	return item.issue == "" && slices.ContainsFunc(item.history.Clips, func(clip timeline.Clip) bool { return clip.Keep })
+	return item != nil && item.issue == "" &&
+		slices.ContainsFunc(item.history.Clips, func(clip timeline.Clip) bool { return clip.Keep })
 }
 
-func (a *app) export(dir string) {
+func (a *app) exportItems(items []*asset, dir string) {
 	a.outputDir = dir
 	type exportWork struct {
 		item     *asset
@@ -138,7 +157,7 @@ func (a *app) export(dir string) {
 		issue string
 	}
 	var work []exportWork
-	for _, item := range a.assets {
+	for _, item := range items {
 		if a.exportable(item) {
 			item.exportIssue = ""
 			work = append(work, exportWork{item: item, snapshot: *item})
