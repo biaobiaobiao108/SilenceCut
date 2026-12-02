@@ -26,9 +26,17 @@ import (
 const projectExt = ".silencecut"
 const projectVersion = 2
 
+const (
+	maxProjectFileSize  = 64 << 20
+	maxProjectAssets    = 4096
+	maxProjectClips     = 1_000_000
+	maxProjectPathBytes = 32 << 10
+)
+
 var projectTypes = []mygo.FileFilter{{Name: "SilenceCut 项目", Extensions: []string{"silencecut"}}}
 
 var errProjectConflict = errors.New("项目文件在打开后已改变")
+var errProjectTooLarge = errors.New("项目文件过大")
 
 type sourceStamp struct {
 	Size     int64     `json:"size"`
@@ -50,7 +58,7 @@ type projectAsset struct {
 	Settings    timeline.Settings `json:"settings"`
 	Filtered    []timeline.Clip   `json:"filtered"`
 	Clips       []timeline.Clip   `json:"clips"`
-	legacyAudio bool
+	LegacyAudio bool              `json:"legacy_audio,omitempty"`
 }
 
 type projectDocument struct {
@@ -94,6 +102,7 @@ func (a *app) snapshot(path string) projectDocument {
 		doc.Assets = append(doc.Assets, projectAsset{
 			Path: filepath.ToSlash(source), Source: identity, Info: item.info, Automatic: item.automatic,
 			Settings: item.settings, Filtered: slices.Clone(item.filtered), Clips: slices.Clone(item.history.Clips),
+			LegacyAudio: item.legacyAudio && item.info.AudioTrackID == 0,
 		})
 	}
 	return doc
@@ -102,6 +111,18 @@ func (a *app) snapshot(path string) projectDocument {
 func writeProject(path string, doc projectDocument) error {
 	_, err := saveProjectFile(path, doc, replaceProject)
 	return err
+}
+
+type projectSizeWriter struct {
+	remaining int64
+}
+
+func (w *projectSizeWriter) Write(p []byte) (int, error) {
+	if int64(len(p)) > w.remaining {
+		return 0, errProjectTooLarge
+	}
+	w.remaining -= int64(len(p))
+	return len(p), nil
 }
 
 func saveProjectFile(path string, doc projectDocument, publish func(string, string) error) (string, error) {
@@ -114,7 +135,8 @@ func saveProjectFile(path string, doc projectDocument, publish func(string, stri
 	}
 	defer os.Remove(f.Name())
 	digest := sha256.New()
-	encoder := json.NewEncoder(io.MultiWriter(f, digest))
+	limit := &projectSizeWriter{remaining: maxProjectFileSize}
+	encoder := json.NewEncoder(io.MultiWriter(limit, f, digest))
 	encoder.SetIndent("", "  ")
 	err = encoder.Encode(doc)
 	if err == nil {
@@ -144,16 +166,36 @@ func readProjectVersion(path string) (projectDocument, string, error) {
 		return doc, "", err
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return doc, "", err
+	}
+	if info.Size() > maxProjectFileSize {
+		return doc, "", errProjectTooLarge
+	}
 	digest := sha256.New()
-	decoder := json.NewDecoder(io.TeeReader(f, digest))
+	limited := &io.LimitedReader{R: f, N: maxProjectFileSize + 1}
+	decoder := json.NewDecoder(io.TeeReader(limited, digest))
 	if err := decoder.Decode(&doc); err != nil {
+		if limited.N == 0 {
+			return doc, "", errProjectTooLarge
+		}
 		return doc, "", err
 	}
 	if err := decoder.Decode(new(json.RawMessage)); err != io.EOF {
+		if limited.N == 0 {
+			return doc, "", errProjectTooLarge
+		}
 		return doc, "", errors.New("项目文件含有多余内容")
+	}
+	if limited.N == 0 {
+		return doc, "", errProjectTooLarge
 	}
 	if doc.Version != 1 && doc.Version != projectVersion {
 		return doc, "", fmt.Errorf("不支持项目文件版本 %d", doc.Version)
+	}
+	if err := validProjectLimits(doc); err != nil {
+		return doc, "", err
 	}
 	legacy := doc.Version == 1
 	doc.Version = projectVersion
@@ -164,13 +206,28 @@ func readProjectVersion(path string) (projectDocument, string, error) {
 			!validProjectClips(item.Clips, item.Info.Duration) || !validProjectClips(item.Filtered, item.Info.Duration) {
 			return doc, "", fmt.Errorf("素材记录无效 · %s", item.Path)
 		}
-		item.legacyAudio = legacy
+		item.LegacyAudio = (legacy || item.LegacyAudio) && item.Info.AudioTrackID == 0
 	}
 	doc.optionsRepaired = normalizeProjectOptions(&doc)
 	if err := validProjectDocument(doc); err != nil {
 		return doc, "", err
 	}
 	return doc, fmt.Sprintf("%x", digest.Sum(nil)), nil
+}
+
+func validProjectLimits(doc projectDocument) error {
+	if len(doc.Assets) > maxProjectAssets {
+		return fmt.Errorf("项目素材数量超过 %d 个", maxProjectAssets)
+	}
+	for i, item := range doc.Assets {
+		if len(item.Path) > maxProjectPathBytes {
+			return fmt.Errorf("素材 %d 的路径过长", i+1)
+		}
+		if len(item.Clips) > maxProjectClips || len(item.Filtered) > maxProjectClips {
+			return fmt.Errorf("素材 %s 的区间数量超过 %d 个", item.Path, maxProjectClips)
+		}
+	}
+	return nil
 }
 
 func normalizeProjectOptions(doc *projectDocument) bool {
@@ -196,6 +253,9 @@ func normalizeProjectOptions(doc *projectDocument) bool {
 }
 
 func validProjectDocument(doc projectDocument) error {
+	if err := validProjectLimits(doc); err != nil {
+		return err
+	}
 	if !slices.Contains(presets, doc.Preset) {
 		return fmt.Errorf("项目过滤预设无效 · %s", doc.Preset)
 	}
@@ -256,12 +316,25 @@ func projectRevision(path string) (string, error) {
 		return "", err
 	}
 	digest := sha256.New()
-	_, err = io.Copy(digest, f)
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return "", err
+	}
+	if info.Size() > maxProjectFileSize {
+		f.Close()
+		return "", errProjectTooLarge
+	}
+	limited := &io.LimitedReader{R: f, N: maxProjectFileSize + 1}
+	_, err = io.Copy(digest, limited)
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
 		return "", err
+	}
+	if limited.N == 0 {
+		return "", errProjectTooLarge
 	}
 	return fmt.Sprintf("%x", digest.Sum(nil)), nil
 }
@@ -278,29 +351,28 @@ func validProjectClips(clips []timeline.Clip, duration int64) bool {
 }
 
 type projectState struct {
-	projectPath           string
-	projectRevision       string
-	projectDirty          bool
-	projectEpoch          uint64
-	projectVersion        uint64
-	projectSaving         bool
-	savePending           bool
-	savePendingCall       func()
-	savedOpts             filterOptions
-	projectNotice         string
-	closeApproved         bool
-	closePending          bool
-	recovery              *recoveryFile
-	recoveryAt            time.Time
-	recoveryWriting       bool
-	recoveryPending       bool
-	recoverySeq           uint64
-	sourceSeq             uint64
-	sourceCancel          context.CancelFunc
-	sourceJob             bool
-	sourceSelected        bool
-	sourceLoadingSelected bool
-	sourceProgress        float64
+	projectPath     string
+	projectRevision string
+	projectDirty    bool
+	projectEpoch    uint64
+	projectVersion  uint64
+	projectSaving   bool
+	savePending     bool
+	savePendingCall func()
+	savedOpts       filterOptions
+	projectNotice   string
+	closeApproved   bool
+	closePending    bool
+	recovery        *recoveryFile
+	recoveryAt      time.Time
+	recoveryWriting bool
+	recoveryPending bool
+	recoverySeq     uint64
+	sourceSeq       uint64
+	sourceCancel    context.CancelFunc
+	sourceJob       bool
+	sourceSelected  bool
+	sourceProgress  float64
 }
 
 func (a *app) markProject() {
@@ -668,7 +740,9 @@ func (a *app) saveProjectAsync(path string, create bool, done func(error)) {
 	}
 	path, err := filepath.Abs(path)
 	if err != nil {
-		done(err)
+		if done != nil {
+			done(err)
+		}
 		return
 	}
 	epoch, version := a.projectEpoch, a.projectVersion
@@ -688,12 +762,18 @@ func (a *app) saveProjectAsync(path string, create bool, done func(error)) {
 		}
 		a.win.Update(func() {
 			a.projectSaving = false
+			saved := false
 			if !a.closing && err == nil && a.applySavedProject(epoch, version, path, revision) {
-				a.notice("已保存项目 · " + filepath.Base(path))
+				if a.projectDirty {
+					a.status = "项目在保存期间有新改动，请再次保存"
+				} else {
+					saved = true
+					a.notice("已保存项目 · " + filepath.Base(path))
+				}
 			} else if !a.closing && err != nil && !errors.Is(err, errProjectConflict) {
 				a.status = "无法保存项目 · " + err.Error()
 			}
-			if done != nil {
+			if done != nil && (err != nil || saved) {
 				done(err)
 			}
 			if a.savePending {
@@ -748,7 +828,9 @@ func (a *app) saveProjectAsAsync(path, overwriteRevision string, done func(error
 	}
 	path, err := filepath.Abs(path)
 	if err != nil {
-		done(err)
+		if done != nil {
+			done(err)
+		}
 		return
 	}
 	epoch, version := a.projectEpoch, a.projectVersion
@@ -763,12 +845,18 @@ func (a *app) saveProjectAsAsync(path, overwriteRevision string, done func(error
 		}
 		a.win.Update(func() {
 			a.projectSaving = false
+			saved := false
 			if !a.closing && err == nil && a.applySavedProject(epoch, version, path, revision) {
-				a.notice("已保存项目 · " + filepath.Base(path))
+				if a.projectDirty {
+					a.status = "项目在保存期间有新改动，请再次保存"
+				} else {
+					saved = true
+					a.notice("已保存项目 · " + filepath.Base(path))
+				}
 			} else if !a.closing && err != nil {
 				a.status = "无法保存项目 · " + err.Error()
 			}
-			if done != nil {
+			if done != nil && (err != nil || saved) {
 				done(err)
 			}
 			if a.savePending {
@@ -978,6 +1066,9 @@ func (a *app) loadProject(doc projectDocument, path, revision string, recovered 
 	a.cancelProjectSources()
 	a.closePreview()
 	a.clearRecovery()
+	a.previewAudioOnly = false
+	a.validateSettings = false
+	a.settingsOpen = false
 	a.projectPath, a.projectRevision, a.projectDirty = path, revision, recovered
 	a.projectEpoch++
 	a.projectVersion++
@@ -1002,7 +1093,7 @@ func (a *app) loadProject(doc projectDocument, path, revision string, recovered 
 			history: timeline.History{
 				Clips: saved.Clips, Filtered: saved.Filtered, Settings: saved.Settings, Automatic: saved.Automatic,
 			},
-			offline: true, pendingLoad: true, issue: "待读取素材", legacyAudio: saved.legacyAudio,
+			offline: true, pendingLoad: true, issue: "待读取素材", legacyAudio: saved.LegacyAudio,
 		}
 		a.assets = append(a.assets, item)
 	}
@@ -1031,7 +1122,7 @@ func (a *app) loadProject(doc projectDocument, path, revision string, recovered 
 }
 
 func (a *app) resumeProjectSources() {
-	if a.sourceJob || a.sourceLoadingSelected {
+	if a.sourceJob {
 		return
 	}
 	var pending []*asset
@@ -1059,6 +1150,9 @@ func (a *app) loadProjectSources(items []*asset, relink string) {
 	a.cancelProjectSources()
 	if len(items) == 0 {
 		return
+	}
+	for _, item := range items {
+		item.pendingLoad = true
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a.sourceCancel = cancel
@@ -1117,7 +1211,6 @@ func (a *app) loadProjectSources(items []*asset, relink string) {
 				}
 				a.sourceProgress = (float64(i) + 1) / float64(len(items))
 				if a.sourceSelected && a.selected == item && !item.pendingLoad {
-					a.sourceLoadingSelected = false
 					if !item.offline && item.info.Duration > 0 {
 						a.openPreview(item)
 					}

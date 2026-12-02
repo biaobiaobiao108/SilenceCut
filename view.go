@@ -106,8 +106,8 @@ func (a *app) view(c *ui.Context) {
 		}
 	}
 	root.Children(func() {
-		a.workspace(c, dragging && !a.busy())
 		a.toolbar(c)
+		a.workspace(c, dragging && !a.busy())
 		if dragging && !a.busy() {
 			a.dropOverlay(c)
 		}
@@ -126,6 +126,11 @@ func (a *app) workspace(c *ui.Context, dragging bool) {
 }
 
 func (a *app) toolbar(c *ui.Context) {
+	layer := ui.Box(c.Key("topbar-layer")).Height(0).Shrink(0).ZIndex(1)
+	layer.Children(func() { a.topbar(c) })
+}
+
+func (a *app) topbar(c *ui.Context) {
 	bar := c.TitleBar()
 	topbar := ui.Row(c.Key("topbar")).Absolute().Top(0).Left(0).Right(0).Height(topBarHeight).
 		AlignItems(ui.Stretch).DragWindow()
@@ -184,7 +189,7 @@ func (a *app) toolbar(c *ui.Context) {
 
 func (a *app) dropOverlay(c *ui.Context) {
 	ui.Box(c.Key("drop-overlay")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
-		Background(screen.Alpha(.76)).PassThrough().Center().Children(func() {
+		Background(screen.Alpha(.76)).PassThrough().ZIndex(2).Center().Children(func() {
 		ui.Column(c).Width(390).Padding(26).Gap(10).Center().Radius(overlayRadius).
 			Background(raised).BorderColor(accent).BorderWidth(1).PassThrough().Children(func() {
 			ui.Icon(c, iconAdd).Size(28, 28).TextColor(accent)
@@ -455,6 +460,7 @@ func (a *app) previewTick(c *ui.Context) {
 func (a *app) controls(c *ui.Context, panel ui.Element) {
 	item, busy := a.selected, a.busy()
 	enabled := item != nil && !busy
+	allReady := !slices.ContainsFunc(a.assets, func(item *asset) bool { return item.pendingLoad })
 	panel.MinHeight(0).Padding(railInset).Gap(sectionGap).
 		Background(surface).Children(func() {
 		ui.Row(c).Height(34).AlignItems(ui.Center).Gap(8).Children(func() {
@@ -494,7 +500,7 @@ func (a *app) controls(c *ui.Context, panel ui.Element) {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			textAction(c.Key("rerun"), a.refilterLabel(), enabled, func() { a.requestFilter([]*asset{item}) }).
 				TextColor(actionColor(enabled, true))
-			textAction(c.Key("rerun-all"), "应用到全部", len(a.assets) > 1 && !busy, func() { a.requestFilter(a.assets) })
+			textAction(c.Key("rerun-all"), "应用到全部", len(a.assets) > 1 && !busy && allReady, func() { a.requestFilter(a.assets) })
 		})
 	})
 }
@@ -596,7 +602,7 @@ func (a *app) history(redo bool) {
 func (a *app) activity(c *ui.Context) {
 	a.expireNotice(c)
 	pending := slices.ContainsFunc(a.assets, func(item *asset) bool { return item.pendingLoad })
-	errorCount, _ := a.errorReport()
+	errorCount := a.errorCount()
 	hasLaunch := a.pendingProject != "" || len(a.pendingAssets) > 0
 	if a.cancel == nil && !a.sourceJob && !a.projectSaving && a.status == "" && !hasLaunch && a.publishedDir == "" && !pending && errorCount == 0 {
 		return
@@ -616,6 +622,11 @@ func (a *app) activity(c *ui.Context) {
 			textAction(c.Key("cancel"), "取消", !a.canceling, a.cancelJob)
 			return
 		}
+		if a.projectSaving {
+			ui.Text(c.Key("save-status"), "正在保存项目").FontSize(12).Role(ui.RoleStatus)
+			ui.Spacer(c).Grow(1)
+			return
+		}
 		if a.sourceJob {
 			job := "正在读取其余素材"
 			if a.sourceSelected {
@@ -625,11 +636,6 @@ func (a *app) activity(c *ui.Context) {
 			ui.Progress(c, a.sourceProgress).Grow(1)
 			ui.Textf(c, "%.0f%%", a.sourceProgress*100).FontSize(12).TextColor(muted)
 			textAction(c.Key("cancel-sources"), "取消", true, a.cancelProjectSources)
-			return
-		}
-		if a.projectSaving {
-			ui.Text(c.Key("save-status"), "正在保存项目").FontSize(12).Role(ui.RoleStatus)
-			ui.Spacer(c).Grow(1)
 			return
 		}
 		status := a.status

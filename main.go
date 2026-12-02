@@ -240,6 +240,7 @@ func main() {
 		})
 		state.win.OnClosed(func() {
 			state.closing = true
+			state.cancelProjectSources()
 			state.stopBackgroundPreview()
 			if state.closeApproved || !state.projectDirty {
 				state.clearRecovery()
@@ -348,6 +349,7 @@ func (a *app) requestClose() bool {
 	if a.picking || a.projectSaving {
 		return false
 	}
+	a.cancelProjectSources()
 	if !a.projectDirty || a.closeApproved {
 		return true
 	}
@@ -379,7 +381,8 @@ func (a *app) notice(message string) {
 }
 
 func (a *app) busy() bool {
-	return a.cancel != nil || a.picking || len(a.refilter) > 0 || a.sourceLoadingSelected
+	return a.cancel != nil || a.picking || a.projectSaving || len(a.refilter) > 0 ||
+		a.sourceJob && a.selected != nil && a.selected.pendingLoad
 }
 
 func (a *app) chooseFiles() {
@@ -433,19 +436,24 @@ func (a *app) add(paths []string) {
 			continue
 		}
 		file, statErr := os.Stat(abs)
-		if slices.ContainsFunc(a.assets, func(item *asset) bool {
+		duplicate := func(item *asset) bool {
 			return item.path == abs || statErr == nil && item.file != nil && os.SameFile(file, item.file)
-		}) {
+		}
+		if slices.ContainsFunc(a.assets, duplicate) || slices.ContainsFunc(items, duplicate) {
 			continue
 		}
 		item := &asset{path: abs, name: filepath.Base(abs), file: file}
-		a.assets = append(a.assets, item)
 		items = append(items, item)
+		if len(a.assets)+len(items) > maxProjectAssets {
+			a.status = fmt.Sprintf("项目最多包含 %d 个素材，请减少本次选择", maxProjectAssets)
+			return
+		}
 	}
 	if len(items) == 0 {
 		a.status = "所选素材已在列表中"
 		return
 	}
+	a.assets = append(a.assets, items...)
 	a.markProject()
 	if a.selected == nil {
 		a.selectAsset(items[0])
@@ -544,6 +552,10 @@ func (a *app) validSettings() bool {
 
 func (a *app) requestFilter(items []*asset) {
 	if a.busy() || len(items) == 0 || !a.validSettings() {
+		return
+	}
+	if slices.ContainsFunc(items, func(item *asset) bool { return item.pendingLoad }) {
+		a.status = "请等待项目素材读取完成"
 		return
 	}
 	count := 0

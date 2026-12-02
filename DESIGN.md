@@ -124,6 +124,7 @@ SilenceCut 像一台安静的磁带剪接台：波形是画面主角，琥珀游
 ## Accessibility And Interaction
 
 - 所有图标按钮有可访问名称，焦点环使用 Accent，不能被面板裁剪。
+- 键盘焦点按视觉顺序从顶栏开始，再进入素材栏、时间轴和编辑器。
 - 鼠标悬停只提供光标和颜色反馈，界面元素不显示悬停提示气泡。
 - 保留 Space、Ctrl/Cmd+O、Ctrl/Cmd+S、Ctrl/Cmd+Z、Alt+左右方向和 Alt+Shift+左右方向的现有行为。
 - 状态消息使用 Status role；进度区域显示真实进度和取消入口。

@@ -168,8 +168,12 @@ func (a *app) overview(c *ui.Context, item *asset, duration int64, allowed bool)
 	var overviewHandle ui.Handle
 	e := ui.Box(c.Key("overview")).Height(28).Shrink(0).Radius(controlRadius).Background(waveBack).
 		BorderColor(border).BorderWidth(1).Clip().Focusable().FocusRing(true).
-		Label("全局波形").Description("点击定位，拖动窗口浏览").Bind(&overviewHandle)
+		Role(ui.RoleSlider).ReadOnly(!allowed).Orientation(ui.Horizontal).Label("全局波形").
+		Description("点击定位，拖动窗口浏览").Bind(&overviewHandle)
 	length := a.detailLength(duration)
+	e.Range(0, float64(duration)/float64(timeline.Second), float64(a.viewStart)/float64(timeline.Second))
+	e.Step(float64(max(1, length/4)) / float64(timeline.Second))
+	e.Value("视窗 " + clock(a.viewStart) + " 至 " + clock(a.viewStart+length) + " · 游标 " + clock(a.position))
 	if allowed && !a.overviewDrag.active {
 		pan := func(delta int64) {
 			a.viewStart = max(0, min(duration-length, a.viewStart+delta))

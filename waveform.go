@@ -64,14 +64,13 @@ type overviewGesture struct {
 }
 
 type timelineState struct {
-	position        int64
-	selection       timeline.Span
-	viewStart       int64
-	viewLength      int64
-	waveDrag        waveGesture
-	overviewDrag    overviewGesture
-	waveColumns     []timeline.Peak
-	overviewColumns []timeline.Peak
+	position     int64
+	selection    timeline.Span
+	viewStart    int64
+	viewLength   int64
+	waveDrag     waveGesture
+	overviewDrag overviewGesture
+	waveColumns  []timeline.Peak
 }
 
 type waveformCache struct {
@@ -347,19 +346,23 @@ func (a *app) wave(c *ui.Context, item *asset, duration int64, allowed bool) {
 	var waveHandle ui.Handle
 	e := ui.Box(c.Key("wave")).Grow(1).MinHeight(112).Radius(surfaceRadius).Background(waveBack).
 		BorderColor(border).BorderWidth(1).Clip().
-		Focusable().FocusRing(true).Label("音频波形和播放位置").
+		Role(ui.RoleSlider).Focusable().FocusRing(true).ReadOnly(!allowed).Orientation(ui.Horizontal).
+		Range(0, float64(duration)/float64(timeline.Second), float64(a.position)/float64(timeline.Second)).Step(.1).
+		Label("音频波形和播放位置").
 		Description("点击定位，拖动建立选区，拖动选区内部移动，拖动两端调整范围。Escape 取消拖动或清除选区。横向滚动平移视图，左右方向键移动游标，Alt 加左右方向键调整当前片段起点，Alt+Shift 调整终点").
 		ContextMenu(a.waveMenu(item)).Bind(&waveHandle)
 	clips := item.history.Clips
+	value := clock(a.position)
 	if selected, ok := a.timelineSelection(item); ok {
-		e.Value("选区 " + clock(selected.Start) + " 至 " + clock(selected.End))
+		value += " · 选区 " + clock(selected.Start) + " 至 " + clock(selected.End)
 	} else if i := clipAt(clips, a.position); i < len(clips) {
 		kind := "移除片段"
 		if clips[i].Keep {
 			kind = "保留片段"
 		}
-		e.Value(kind)
+		value += " · " + kind
 	}
+	e.Value(value)
 	if allowed {
 		nudge := func(delta int64) {
 			a.selection = timeline.Span{}

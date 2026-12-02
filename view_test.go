@@ -120,6 +120,48 @@ func TestLongWaveformNavigation(t *testing.T) {
 	near(item.history.Clips[1].End, 2*timeline.Second, 40_000)
 }
 
+func TestTimelineAccessibility(t *testing.T) {
+	item := &asset{
+		name: "口播.wav", info: media.Info{Duration: 5 * timeline.Second, Rate: 48000, Channels: 1},
+		history: timeline.History{Clips: []timeline.Clip{
+			{Span: timeline.Span{End: 3 * timeline.Second}, Keep: true},
+			{Span: timeline.Span{Start: 3 * timeline.Second, End: 5 * timeline.Second}},
+		}},
+	}
+	a := &app{
+		opts: defaultFilterOptions(), assets: []*asset{item}, selected: item,
+		timelineState: timelineState{
+			position: timeline.Second, viewStart: timeline.Second, viewLength: 2 * timeline.Second,
+			selection: timeline.Span{Start: 1_500_000, End: 2 * timeline.Second},
+		},
+	}
+	view := ui.NewTester(a.view, 1180, 790)
+	wave, ok := view.AccessByRole(ui.RoleSlider, "音频波形和播放位置")
+	if !ok || wave.Min != 0 || wave.Max != 5 || wave.Now != 1 ||
+		!strings.Contains(wave.Value, "00:01.000") || !strings.Contains(wave.Value, "选区 00:01.500 至 00:02.000") {
+		t.Fatalf("waveform accessibility = %+v", wave)
+	}
+	overview, ok := view.AccessByRole(ui.RoleSlider, "全局波形")
+	if !ok || overview.Min != 0 || overview.Max != 5 || overview.Now != 1 ||
+		!strings.Contains(overview.Value, "视窗 00:01.000 至 00:03.000") {
+		t.Fatalf("overview accessibility = %+v", overview)
+	}
+}
+
+func TestKeyboardFocusStartsAtTopbar(t *testing.T) {
+	item := &asset{name: "口播.wav", info: media.Info{Duration: 5 * timeline.Second}, history: timeline.History{Clips: []timeline.Clip{{Span: timeline.Span{End: 5 * timeline.Second}, Keep: true}}}}
+	a := &app{opts: defaultFilterOptions(), assets: []*asset{item}, selected: item}
+	view := ui.NewTester(a.view, 1180, 790)
+	view.Frame()
+	want := []string{"打开项目", "保存项目", "命令面板", "过滤设置", "导出当前素材", "从列表移除"}
+	for i, name := range want {
+		view.Key(0, ui.KeyTab)
+		if !view.Focused(name) {
+			t.Fatalf("tab %d focused another control, want %q", i+1, name)
+		}
+	}
+}
+
 func TestCaptureVoiceWaveform(t *testing.T) {
 	source := os.Getenv("SILENCECUT_TEST_VOICE")
 	folder := os.Getenv("SILENCECUT_TEST_CAPTURE")
@@ -914,7 +956,7 @@ func TestAssetErrorReport(t *testing.T) {
 	if count != 1 || !strings.Contains(detail, "失败.wav") ||
 		!strings.Contains(detail, "处理失败 · 解码失败") ||
 		!strings.Contains(detail, "导出失败 · 目标目录不可写") ||
-		strings.Contains(detail, "待读取.wav") {
+		strings.Contains(detail, "待读取.wav") || a.errorCount() != count {
 		t.Fatalf("error report = %d\n%s", count, detail)
 	}
 }

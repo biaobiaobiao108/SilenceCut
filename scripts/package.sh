@@ -57,6 +57,8 @@ case "$(uname -s)" in
     fi
     sdk="$work/mingw32-x86_64"
     bundle="$dest/SilenceCut-windows-x64"
+    rm -rf "$bundle"
+    rm -f "$dest/SilenceCut-windows-x64-setup.exe"
     mkdir -p "$bundle/Notices/FFmpeg"
     resource="$root/appicon_windows_amd64.syso"
     if [ -e "$resource" ]; then echo "Icon resource already exists: $resource" >&2; exit 1; fi
@@ -95,6 +97,8 @@ case "$(uname -s)" in
   Darwin)
     app="$dest/SilenceCut.app"
     contents="$app/Contents"
+    rm -rf "$app"
+    rm -f "$dest/SilenceCut-macos-arm64.pkg"
     mkdir -p "$contents/MacOS" "$contents/Frameworks" "$contents/Resources/Notices/FFmpeg"
     go run ./scripts/make-icon.go assets/silencecut.svg "$contents/Resources/AppIcon.icns"
     sdk="$work/darwin-arm64"

@@ -15,8 +15,15 @@ import (
 	"silencecut/internal/timeline"
 )
 
-func assetErrorText(item *asset) string {
+func assetHasError(item *asset) bool {
 	if item == nil {
+		return false
+	}
+	return (item.issue != "" && !item.pendingLoad) || item.exportIssue != ""
+}
+
+func assetErrorText(item *asset) string {
+	if !assetHasError(item) {
 		return ""
 	}
 	var details []string
@@ -33,10 +40,10 @@ func (a *app) errorReport() (int, string) {
 	var count int
 	var details []string
 	for _, item := range a.assets {
-		detail := assetErrorText(item)
-		if detail == "" {
+		if !assetHasError(item) {
 			continue
 		}
+		detail := assetErrorText(item)
 		count++
 		if item.path != "" {
 			detail = "路径 · " + item.path + "\n" + detail
@@ -44,6 +51,16 @@ func (a *app) errorReport() (int, string) {
 		details = append(details, item.name+"\n"+detail)
 	}
 	return count, strings.Join(details, "\n\n")
+}
+
+func (a *app) errorCount() int {
+	var count int
+	for _, item := range a.assets {
+		if assetHasError(item) {
+			count++
+		}
+	}
+	return count
 }
 
 func (a *app) showErrorDetails(message, detail string) {

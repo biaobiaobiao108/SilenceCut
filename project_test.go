@@ -85,6 +85,21 @@ func TestCloseWaitsForActiveJobBeforePrompting(t *testing.T) {
 	}
 }
 
+func TestCloseCancelsProjectSourceLoad(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	item := &asset{name: "pending.wav", pendingLoad: true}
+	state := &app{selected: item, projectState: projectState{sourceJob: true, sourceCancel: cancel}}
+	if !state.busy() {
+		t.Fatal("a pending selected source did not block editing")
+	}
+	if !state.requestClose() {
+		t.Fatal("a clean project did not close after canceling source loading")
+	}
+	if ctx.Err() != context.Canceled || state.sourceJob || state.sourceCancel != nil {
+		t.Fatal("closing did not cancel project source loading")
+	}
+}
+
 func TestProjectSourceOrderPrioritizesSelectedAsset(t *testing.T) {
 	first, selected, last := &asset{name: "first"}, &asset{name: "selected"}, &asset{name: "last"}
 	order := projectSourceOrder([]*asset{first, selected, last}, selected)
@@ -100,9 +115,92 @@ func TestProjectSourceOrderPrioritizesSelectedAsset(t *testing.T) {
 	if state.busy() {
 		t.Fatal("background source loading blocked the selected asset")
 	}
-	state.sourceLoadingSelected = true
+	selected.pendingLoad = true
 	if !state.busy() {
 		t.Fatal("the selected asset did not block before its waveform was ready")
+	}
+}
+
+func TestProjectSavingBlocksEditsAndClose(t *testing.T) {
+	state := &app{projectState: projectState{projectSaving: true}}
+	if !state.busy() || state.canSaveProject() || state.requestClose() {
+		t.Fatal("saving must block editing, opening and closing", state.busy(), state.canSaveProject(), state.requestClose())
+	}
+}
+
+func TestOpeningProjectClearsPreviewAndValidationState(t *testing.T) {
+	state := &app{
+		opts: defaultFilterOptions(), previewState: previewState{previewAudioOnly: true},
+		jobState: jobState{validateSettings: true, settingsOpen: true},
+	}
+	state.loadProject(projectDocument{
+		Version: projectVersion, Preset: "中等", Level: "-40", Before: "0.10", After: "0.10", Selected: -1,
+	}, "", "", false)
+	if state.previewAudioOnly || state.validateSettings {
+		t.Fatalf("new project inherited transient state: audioOnly=%t validate=%t", state.previewAudioOnly, state.validateSettings)
+	}
+	if state.settingsOpen {
+		t.Fatal("new project kept the previous settings popover open")
+	}
+}
+
+func TestProjectLimits(t *testing.T) {
+	t.Run("file size", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "large.silencecut")
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Truncate(maxProjectFileSize + 1); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readProject(path); !errors.Is(err, errProjectTooLarge) {
+			t.Fatalf("readProject error = %v", err)
+		}
+	})
+
+	t.Run("asset count", func(t *testing.T) {
+		doc := projectDocument{Assets: make([]projectAsset, maxProjectAssets+1)}
+		if err := validProjectLimits(doc); err == nil {
+			t.Fatal("accepted too many assets")
+		}
+	})
+
+	t.Run("path length", func(t *testing.T) {
+		doc := projectDocument{Assets: []projectAsset{{Path: strings.Repeat("a", maxProjectPathBytes+1)}}}
+		if err := validProjectLimits(doc); err == nil {
+			t.Fatal("accepted an oversized asset path")
+		}
+	})
+
+	t.Run("save", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "invalid.silencecut")
+		doc := projectDocument{
+			Version: projectVersion, Preset: "中等", Level: "-40", Before: "0.10", After: "0.10",
+			Assets: make([]projectAsset, maxProjectAssets+1), Selected: 0,
+		}
+		if err := writeProject(path, doc); err == nil {
+			t.Fatal("project limits were not enforced while saving")
+		}
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("invalid project was published: %v", err)
+		}
+	})
+}
+
+func TestAddRejectsAssetsBeyondProjectLimit(t *testing.T) {
+	assets := make([]*asset, maxProjectAssets-1)
+	for i := range assets {
+		assets[i] = &asset{}
+	}
+	state := &app{assets: assets, opts: defaultFilterOptions()}
+	state.add([]string{"first.wav", "second.wav"})
+	if len(state.assets) != maxProjectAssets-1 || !strings.Contains(state.status, "项目最多包含") {
+		t.Fatalf("asset limit was not enforced atomically: %d assets, %q", len(state.assets), state.status)
 	}
 }
 
@@ -218,7 +316,7 @@ func TestVersionOneProjectKeepsLegacyFirstAudioSelection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Version != projectVersion || !loaded.Assets[0].legacyAudio {
+	if loaded.Version != projectVersion || !loaded.Assets[0].LegacyAudio {
 		t.Fatalf("version one project was not migrated: %+v", loaded)
 	}
 	loaded.Assets[0].Info.AudioTrack = 1
@@ -231,7 +329,7 @@ func TestVersionOneProjectKeepsLegacyFirstAudioSelection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reopened.Assets[0].legacyAudio || reopened.Assets[0].Info.AudioTrack != 1 ||
+	if reopened.Assets[0].LegacyAudio || reopened.Assets[0].Info.AudioTrack != 1 ||
 		reopened.Assets[0].Info.AudioTrackID != 7 {
 		t.Fatalf("track identity was not persisted: %+v", reopened.Assets[0].Info)
 	}
@@ -305,6 +403,33 @@ func TestProjectSaveRejectsStaleVersion(t *testing.T) {
 		if err != nil || doc.Preset != tc.preset || doc.Ends != tc.ends {
 			t.Fatalf("read %s: %+v, %v", tc.path, doc, err)
 		}
+	}
+}
+
+func TestProjectReadRevisionMatchesFileRevision(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "revision.silencecut")
+	state := &app{opts: defaultFilterOptions()}
+	if err := state.saveProject(path, true); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteString(strings.Repeat(" \n", 32<<10)); err != nil {
+		file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, readRevision, err := readProjectVersion(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileRevision, err := projectRevision(path)
+	if err != nil || readRevision != fileRevision {
+		t.Fatalf("project revision mismatch: read=%q file=%q error=%v", readRevision, fileRevision, err)
 	}
 }
 
