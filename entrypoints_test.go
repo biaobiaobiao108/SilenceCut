@@ -85,6 +85,59 @@ func TestCommandPalette(t *testing.T) {
 	}
 }
 
+func TestCommandPaletteScrollsByWholeRows(t *testing.T) {
+	item := &asset{name: "口播.wav", info: media.Info{Duration: 5 * timeline.Second}}
+	a := &app{opts: defaultFilterOptions(), assets: []*asset{item}, selected: item}
+	view := ui.NewTester(a.view, 930, 690)
+	view.Key(commandPaletteModifier(), ui.KeySlash)
+
+	bounds := func(role ui.Role) ui.Rect {
+		t.Helper()
+		node, ok := view.AccessByRole(role, "命令面板")
+		if !ok || node.Offscreen {
+			t.Fatalf("missing command palette element with role %v", role)
+		}
+		return node.Bounds
+	}
+	dialog, field, list := bounds(ui.RoleDialog), bounds(ui.RoleComboBox), bounds(ui.RoleListBox)
+	first, ok := view.AccessByRole(ui.RoleOption, "打开项目")
+	if !ok || first.Bounds.H == 0 {
+		t.Fatal("missing the first command row")
+	}
+	assertRows := func(firstPosition, selectedPosition int) {
+		t.Helper()
+		if bounds(ui.RoleDialog) != dialog || bounds(ui.RoleComboBox) != field || bounds(ui.RoleListBox) != list {
+			t.Fatal("command palette moved during keyboard navigation")
+		}
+		rows, selected := 0, 0
+		for _, node := range view.AccessAll() {
+			if node.Role != ui.RoleOption || node.Offscreen {
+				continue
+			}
+			y := list.Y + float32(rows)*first.Bounds.H
+			if node.Bounds.Y != y || node.Bounds.H != first.Bounds.H || node.PosInSet != firstPosition+rows {
+				t.Fatalf("command %q (position %d) is clipped or misaligned: %+v", node.Name, node.PosInSet, node.Bounds)
+			}
+			if node.Selected {
+				selected = node.PosInSet
+			}
+			rows++
+		}
+		if rows != 6 || selected != selectedPosition || list.H != float32(rows)*first.Bounds.H {
+			t.Fatalf("visible rows = %d, selected position = %d, viewport = %+v", rows, selected, list)
+		}
+	}
+	assertRows(1, 1)
+	for _, selected := range []int{2, 3, 4, 7, 10} {
+		view.Key(0, ui.KeyDown)
+		assertRows(max(1, selected-5), selected)
+	}
+	for range 5 {
+		view.Key(0, ui.KeyUp)
+	}
+	assertRows(1, 1)
+}
+
 func TestPreviewThumbControls(t *testing.T) {
 	p := &testPreviewPlayer{at: 2 * time.Second}
 	item := &asset{info: media.Info{Video: true, Duration: 5 * timeline.Second}}
