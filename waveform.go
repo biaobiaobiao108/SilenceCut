@@ -11,19 +11,19 @@ import (
 )
 
 const (
-	detailDefault     = 30 * timeline.Second
-	detailMinimum     = 2 * timeline.Second
-	rulerHeight       = 22
-	handleHeight      = 13
-	hitRadius         = 6
-	waveDragSlop      = 3
-	selectionGrip     = 4
-	boundaryNudge     = 100_000
-	seekInterval      = 33 * time.Millisecond
-	videoSeekInterval = 100 * time.Millisecond
-	waveEdgeZone      = 24
-	wavePanTick       = 16 * time.Millisecond
-	wavePanRate       = .3
+	detailDefault    = 30 * timeline.Second
+	detailMinimum    = 2 * timeline.Second
+	rulerHeight      = 22
+	handleHeight     = 13
+	hitRadius        = 6
+	waveDragSlop     = 3
+	selectionGrip    = 4
+	boundaryNudge    = 100_000
+	seekInterval     = 33 * time.Millisecond
+	scrubSeekTimeout = 250 * time.Millisecond
+	waveEdgeZone     = 24
+	wavePanTick      = 16 * time.Millisecond
+	wavePanRate      = .3
 )
 
 var (
@@ -555,15 +555,7 @@ func (a *app) updateWaveDrag(now time.Time, item *asset, x, w float32, length in
 	switch drag.kind {
 	case wavePlayhead, waveScrub:
 		a.position = max(0, min(duration, target))
-		interval := seekInterval
-		if item.info.Video {
-			// Give the native player time to present a frame during a scrub.
-			interval = videoSeekInterval
-		}
-		if a.position != drag.end && (!pressed || drag.lastSeek.IsZero() || now.Sub(drag.lastSeek) >= interval) {
-			a.seek(a.position)
-			drag.lastSeek, drag.end = now, a.position
-		}
+		a.seekDraggedPosition(now, !pressed)
 	case waveBoundary:
 		delta := int64(math.Round(float64(x-drag.x) / float64(w) * float64(length)))
 		drag.end = max(drag.min, min(drag.max, drag.at+delta))
@@ -589,6 +581,29 @@ func (a *app) updateWaveDrag(now time.Time, item *asset, x, w float32, length in
 	if !pressed && drag.draft.End > drag.draft.Start {
 		a.selection = drag.draft
 	}
+}
+
+// The position follows the pointer immediately. Keep only the latest
+// pending seek, since AVPlayer can cancel a seek when another arrives.
+func (a *app) seekDraggedPosition(now time.Time, final bool) {
+	drag := &a.waveDrag
+	if a.position == drag.end {
+		return
+	}
+	if !final && !drag.lastSeek.IsZero() {
+		elapsed := now.Sub(drag.lastSeek)
+		if elapsed < seekInterval {
+			return
+		}
+		if a.previewUsesVideoClock() && a.player != nil && elapsed < scrubSeekTimeout {
+			delta := a.player.Position().Microseconds() - drag.end
+			if delta < -1_000 || delta > 1_000 {
+				return
+			}
+		}
+	}
+	a.seek(a.position)
+	drag.lastSeek, drag.end = now, a.position
 }
 
 func (a *app) cancelWave() {

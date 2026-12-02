@@ -404,6 +404,19 @@ func (a *app) previewTick(c *ui.Context) {
 		if issue != "" {
 			a.closePreview()
 			a.previewIssue = "无法播放原片 · " + issue
+		} else if a.video.Ready() {
+			drag := &a.waveDrag
+			if drag.moved && (drag.kind == wavePlayhead || drag.kind == waveScrub) && a.position != drag.end {
+				a.seekDraggedPosition(c.Now(), false)
+				if a.position != drag.end {
+					c.After(previewTickInterval)
+				}
+			}
+			// AVFoundation can deliver the new picture after the frame
+			// invalidated by Seek, without waking the paused view again.
+			if !a.video.Playing() && !a.videoSeekAt.IsZero() && time.Since(a.videoSeekAt) < time.Second {
+				c.After(previewTickInterval)
+			}
 		}
 	} else if preview, ok := a.player.(interface{ Err() error }); ok {
 		if err := preview.Err(); err != nil {

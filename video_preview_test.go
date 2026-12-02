@@ -153,18 +153,25 @@ func (p *testPreviewPlayer) Close()        { p.playing = false }
 
 func TestVideoScrubCoalescesAndSeeksFinalPosition(t *testing.T) {
 	item := &asset{info: media.Info{Duration: 10 * timeline.Second, Video: true}}
-	p := &testPreviewPlayer{}
+	p := &testPreviewPlayer{deferSeek: true}
 	a := &app{selected: item, previewState: previewState{player: p}, timelineState: timelineState{waveDrag: waveGesture{kind: wavePlayhead}}}
 	start := time.Now()
 	a.updateWaveDrag(start, item, 100, 1000, item.info.Duration, true)
+	a.updateWaveDrag(start.Add(15*time.Millisecond), item, 150, 1000, item.info.Duration, true)
 	a.updateWaveDrag(start.Add(40*time.Millisecond), item, 200, 1000, item.info.Duration, true)
 	if a.position != 2*timeline.Second || len(p.seeks) != 1 {
 		t.Fatalf("intermediate drag: position %d, seeks %v", a.position, p.seeks)
 	}
-	a.updateWaveDrag(start.Add(110*time.Millisecond), item, 300, 1000, item.info.Duration, true)
-	a.updateWaveDrag(start.Add(120*time.Millisecond), item, 400, 1000, item.info.Duration, false)
-	if len(p.seeks) != 3 || p.seeks[1] != 3*time.Second || p.seeks[2] != 4*time.Second {
-		t.Fatalf("latest and final seeks: %v", p.seeks)
+	p.at = time.Second
+	a.seekDraggedPosition(start.Add(50*time.Millisecond), false)
+	if len(p.seeks) != 2 || p.seeks[1] != 2*time.Second {
+		t.Fatalf("seek after the previous one lands without further pointer input: %v", p.seeks)
+	}
+	a.updateWaveDrag(start.Add(70*time.Millisecond), item, 300, 1000, item.info.Duration, true)
+	a.seekDraggedPosition(start.Add(50*time.Millisecond+scrubSeekTimeout), false)
+	a.updateWaveDrag(start.Add(time.Second), item, 400, 1000, item.info.Duration, false)
+	if len(p.seeks) != 4 || p.seeks[2] != 3*time.Second || p.seeks[3] != 4*time.Second {
+		t.Fatalf("timeout and final seeks: %v", p.seeks)
 	}
 }
 
