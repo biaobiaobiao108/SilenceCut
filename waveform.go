@@ -174,7 +174,7 @@ func (a *app) timeline(c *ui.Context) {
 		}
 	}
 	allowed := !a.busy() && duration > 0
-	playable := a.previewPlayable(kept)
+	playable := a.previewPlayable()
 	_, current := a.editSpan()
 	length := a.detailLength(duration)
 	minLength := min(duration, detailMinimum)
@@ -210,11 +210,8 @@ func (a *app) timeline(c *ui.Context) {
 					glyph.ContentTransition(ui.ContentTransition{Animation: &ui.Animation{Duration: switchDuration}})
 				}
 			})
-			iconButton(c.Key("stop"), iconStop, "停止", allowed && a.player != nil, false, func() {
-				a.stopPlayback()
-				a.viewStart = 0
-				a.seek(0)
-			}).Description("停止并回到开头")
+			iconButton(c.Key("stop"), iconStop, "停止", a.previewControlsReady(), false,
+				a.stopPreviewAndRewind).Description("停止并回到开头")
 			ui.Divider(c).Height(16).AlignSelf(ui.Center).Margin(0, 3)
 			editable := allowed && current
 			iconButton(c.Key("keep"), iconKeep, "保留", editable, false, func() { a.edit(true) })
@@ -430,13 +427,7 @@ func (a *app) wave(c *ui.Context, item *asset, duration int64, allowed bool) {
 func (a *app) waveMenu(item *asset) func(*ui.Menu) {
 	return func(m *ui.Menu) {
 		enabled := !a.busy() && a.selected == item && item.info.Duration > 0
-		kept := int64(0)
-		for _, clip := range item.history.Clips {
-			if clip.Keep {
-				kept += clip.End - clip.Start
-			}
-		}
-		playable := enabled && a.previewPlayable(kept)
+		playable := enabled && a.previewPlayable()
 		if m.Item("从此处播放/暂停").Disabled(!playable).Chosen() {
 			a.togglePlay()
 		}

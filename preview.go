@@ -26,6 +26,7 @@ type previewState struct {
 }
 
 func (a *app) closePreview() {
+	a.releaseMinimizedVideo()
 	if a.previewCancel != nil {
 		a.previewCancel()
 		a.previewCancel = nil
@@ -101,6 +102,7 @@ func (a *app) startPreview(item *asset, clips []timeline.Clip, playAfterLoad boo
 		} else {
 			mygo.RunOnMain(func() {
 				apply()
+				a.syncPreviewThumbBar()
 				win.Invalidate()
 			})
 		}
@@ -133,15 +135,14 @@ func (a *app) seek(position int64) {
 	if a.player == nil || a.video != nil && !a.video.Ready() {
 		return
 	}
-	if a.selected.info.Video {
+	if a.previewUsesVideoClock() {
 		a.videoSeekAt = time.Now()
 	}
 	a.player.Seek(time.Duration(a.position) * time.Microsecond)
 }
 
 func (a *app) togglePlay() {
-	if a.busy() || a.waveDrag.kind != waveIdle || a.overviewDrag.active || a.selected == nil || a.selected.offline ||
-		a.player == nil || a.video != nil && !a.video.Ready() {
+	if !a.previewPlayable() {
 		return
 	}
 	if a.player.Playing() {
@@ -171,7 +172,7 @@ func (a *app) togglePlay() {
 			return
 		}
 	}
-	if a.video != nil && a.video.Ended() ||
+	if a.video != nil && a.player == a.video && a.video.Ended() ||
 		target != a.player.Position().Microseconds() && (target != a.position || a.videoSeekAt.IsZero()) {
 		a.seek(target)
 	}
@@ -208,9 +209,23 @@ func (a *app) setPreviewMode(original bool) {
 	}
 }
 
-func (a *app) previewPlayable(kept int64) bool {
-	return a.selected != nil && !a.selected.offline && !a.busy() && a.player != nil &&
-		(a.video == nil || a.video.Ready()) && (a.originalPreview || kept > 0)
+func (a *app) previewControlsReady() bool {
+	return !a.closing && !a.busy() && a.waveDrag.kind == waveIdle && !a.overviewDrag.active &&
+		a.selected != nil && a.selected.info.Duration > 0 && !a.selected.offline &&
+		a.player != nil && (a.video == nil || a.video.Ready())
+}
+
+func (a *app) previewPlayable() bool {
+	return a.previewControlsReady() && (a.player.Playing() || a.originalPreview ||
+		slices.ContainsFunc(a.selected.history.Clips, func(clip timeline.Clip) bool { return clip.Keep }))
+}
+
+func (a *app) stopPreviewAndRewind() {
+	if a.previewControlsReady() {
+		a.stopPlayback()
+		a.viewStart = 0
+		a.seek(0)
+	}
 }
 
 func nextRetained(clips []timeline.Clip, at int64) (int64, bool) {
@@ -225,6 +240,20 @@ func nextRetained(clips []timeline.Clip, at int64) (int64, bool) {
 }
 
 const previewTickInterval = 16 * time.Millisecond
+
+func (a *app) previewUsesVideoClock() bool {
+	return a.selected != nil && a.selected.info.Video && (a.video == nil || a.player == a.video)
+}
+
+func (a *app) nextPreviewTick() time.Duration {
+	delay := previewTickInterval
+	if a.previewUsesVideoClock() && !a.originalPreview && a.videoSeekAt.IsZero() {
+		if cut, ok := upcomingVideoCut(a.selected.history.Clips, a.position); ok {
+			delay = min(delay, time.Duration(cut.Start-a.position)*time.Microsecond)
+		}
+	}
+	return delay
+}
 
 func upcomingVideoCut(clips []timeline.Clip, at int64) (timeline.Span, bool) {
 	i := clipAt(clips, at)
@@ -259,10 +288,11 @@ func (a *app) updatePlaybackPosition() bool {
 		}
 		a.videoSeekAt = time.Time{}
 	}
-	if a.selected.info.Video {
+	usesVideoClock := a.previewUsesVideoClock()
+	if usesVideoClock {
 		position = max(a.position, position)
 	}
-	if a.selected.info.Video && !a.originalPreview {
+	if usesVideoClock && !a.originalPreview {
 		clips := a.selected.history.Clips
 		if len(clips) > 0 {
 			cutPosition := position

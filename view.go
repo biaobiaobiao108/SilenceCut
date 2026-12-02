@@ -75,14 +75,17 @@ func (a *app) view(c *ui.Context) {
 	}
 	a.previewTick(c)
 	a.recoveryTick(c)
-	c.OnWindowShortcut(0, ui.KeySpace, a.togglePlay)
-	mod := ui.Cmd
-	c.OnWindowShortcut(mod, ui.KeyO, a.chooseFiles)
-	c.OnWindowShortcut(mod|ui.Shift, ui.KeyO, a.chooseOpenProject)
-	c.OnWindowShortcut(mod, ui.KeyS, func() { a.chooseSaveProject(nil) })
-	c.OnWindowShortcut(mod|ui.Shift, ui.KeyS, func() { a.chooseNewProjectPath(nil) })
-	c.OnWindowShortcut(mod, ui.KeyZ, func() { a.history(false) })
-	c.OnWindowShortcut(mod|ui.Shift, ui.KeyZ, func() { a.history(true) })
+	if !a.commands.Open {
+		c.OnWindowShortcut(0, ui.KeySpace, a.togglePlay)
+		mod := ui.Cmd
+		c.OnWindowShortcut(mod, ui.KeyO, a.chooseFiles)
+		c.OnWindowShortcut(mod|ui.Shift, ui.KeyO, a.chooseOpenProject)
+		c.OnWindowShortcut(mod, ui.KeyS, func() { a.chooseSaveProject(nil) })
+		c.OnWindowShortcut(mod|ui.Shift, ui.KeyS, func() { a.chooseNewProjectPath(nil) })
+		c.OnWindowShortcut(mod, ui.KeyZ, func() { a.history(false) })
+		c.OnWindowShortcut(mod|ui.Shift, ui.KeyZ, func() { a.history(true) })
+		c.OnWindowShortcut(commandPaletteModifier(), ui.KeySlash, a.openCommands)
+	}
 	root := ui.Column(c.Key("workspace")).Fill()
 	if c.Vibrancy() {
 		root.Background(ui.Transparent)
@@ -110,6 +113,8 @@ func (a *app) view(c *ui.Context) {
 		}
 	})
 	a.confirmRefilter(c)
+	a.commandPalette(c.Key("commands"))
+	a.syncPreviewThumbBar()
 }
 
 func (a *app) workspace(c *ui.Context, dragging bool) {
@@ -138,12 +143,11 @@ func (a *app) toolbar(c *ui.Context) {
 			ui.Row(c).Gap(1).Shrink(0).Children(func() {
 				iconButton(c.Key("project-open"), iconOpen, "打开项目", !a.busy(), false, a.chooseOpenProject)
 				save := iconButton(c.Key("project-save"), iconSave, "保存项目",
-					!a.busy() && (a.projectDirty || a.projectPath != "" || len(a.assets) > 0),
+					a.canSaveProject(),
 					false, func() { a.chooseSaveProject(nil) }).
 					Description("保存项目；Ctrl/Cmd+Shift+S 另存为")
 				save.ContextMenu(func(m *ui.Menu) {
-					if m.Item("另存为…").Disabled(a.busy() ||
-						a.projectPath == "" && len(a.assets) == 0 && !a.projectDirty).Chosen() {
+					if m.Item("另存为…").Disabled(!a.canSaveProject()).Chosen() {
 						a.chooseNewProjectPath(nil)
 					}
 				})
@@ -408,13 +412,7 @@ func (a *app) previewTick(c *ui.Context) {
 		}
 	}
 	if a.updatePlaybackPosition() {
-		delay := previewTickInterval
-		if a.selected.info.Video && !a.originalPreview && a.videoSeekAt.IsZero() {
-			if cut, ok := upcomingVideoCut(a.selected.history.Clips, a.position); ok {
-				delay = min(delay, time.Duration(cut.Start-a.position)*time.Microsecond)
-			}
-		}
-		c.After(delay)
+		c.After(a.nextPreviewTick())
 	}
 }
 
@@ -457,21 +455,22 @@ func (a *app) controls(c *ui.Context, panel ui.Element) {
 			settingValue(c, "前 / 后留白", fmt.Sprintf("%d / %d 毫秒", settings.Before/1000, settings.After/1000))
 		}
 		ui.Divider(c)
-		pending := false
-		if item != nil && len(item.history.Clips) > 0 && !busy {
-			settings, err := a.opts.settings(item.automatic)
-			pending = err != nil || settings != item.settings
-		}
-		rerunLabel := "重新过滤"
-		if pending {
-			rerunLabel = "应用设置"
-		}
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			textAction(c.Key("rerun"), rerunLabel, enabled, func() { a.requestFilter([]*asset{item}) }).
+			textAction(c.Key("rerun"), a.refilterLabel(), enabled, func() { a.requestFilter([]*asset{item}) }).
 				TextColor(actionColor(enabled, true))
 			textAction(c.Key("rerun-all"), "应用到全部", len(a.assets) > 1 && !busy, func() { a.requestFilter(a.assets) })
 		})
 	})
+}
+
+func (a *app) refilterLabel() string {
+	if item := a.selected; item != nil && len(item.history.Clips) > 0 && !a.busy() {
+		settings, err := a.opts.settings(item.automatic)
+		if err != nil || settings != item.settings {
+			return "应用设置"
+		}
+	}
+	return "重新过滤"
 }
 
 func (a *app) confirmRefilter(c *ui.Context) {
@@ -558,9 +557,14 @@ func (a *app) history(redo bool) {
 }
 
 func (a *app) activity(c *ui.Context) {
+	openNotice := ""
+	if left := time.Until(a.openNoticeUntil); left > 0 {
+		openNotice = "当前操作进行中，请稍后再次打开项目"
+		c.After(left)
+	}
 	pending := slices.ContainsFunc(a.assets, func(item *asset) bool { return item.pendingLoad })
 	errorCount, _ := a.errorReport()
-	if a.cancel == nil && a.status == "" && a.publishedDir == "" && !pending && errorCount == 0 {
+	if a.cancel == nil && a.status == "" && openNotice == "" && a.publishedDir == "" && !pending && errorCount == 0 {
 		return
 	}
 	ui.Row(c.Key("activity")).AlignItems(ui.Center).Gap(8).Shrink(0).Height(controlHeight).Children(func() {
@@ -571,12 +575,19 @@ func (a *app) activity(c *ui.Context) {
 			}
 			ui.Text(c.Key("job-status"), job).FontSize(12).Role(ui.RoleStatus)
 			ui.Progress(c, a.progress).Grow(1)
+			if openNotice != "" {
+				ui.Text(c.Key("open-notice"), openNotice).FontSize(12).TextColor(muted).Role(ui.RoleStatus)
+			}
 			ui.Textf(c, "%.0f%%", a.progress*100).FontSize(12).TextColor(muted)
 			textAction(c.Key("cancel"), "取消", !a.canceling, a.cancelJob)
 			return
 		}
-		if a.status != "" {
-			ui.Text(c.Key("job-status"), a.status).Grow(1).FontSize(12).TextColor(muted).
+		status := a.status
+		if openNotice != "" {
+			status = openNotice
+		}
+		if status != "" {
+			ui.Text(c.Key("job-status"), status).Grow(1).FontSize(12).TextColor(muted).
 				SingleLine().Ellipsis("…").Role(ui.RoleStatus)
 		} else {
 			ui.Spacer(c).Grow(1)

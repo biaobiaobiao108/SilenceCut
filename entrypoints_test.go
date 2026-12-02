@@ -1,0 +1,108 @@
+package main
+
+import (
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"silencecut/internal/media"
+	"silencecut/internal/timeline"
+)
+
+func TestExternalProjectOpen(t *testing.T) {
+	a := &app{opts: defaultFilterOptions()}
+	dir := t.TempDir()
+	filename := "新 项目.SILENCECUT"
+	path := filepath.Join(dir, filename)
+	if err := writeProject(path, a.snapshot("")); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{filename}
+	paths := launchPaths(args, dir)
+	if paths[0] != path || args[0] != filename {
+		t.Fatalf("paths = %v, original arguments = %v", paths, args)
+	}
+	a.openLaunchPaths(append(paths, "素材.wav"))
+	if a.projectPath != "" || a.status != "请一次打开一个项目" {
+		t.Fatalf("mixed launch opened a project: %q, %q", a.projectPath, a.status)
+	}
+	a.picking = true
+	a.openLaunchPaths(paths)
+	if a.projectPath != "" || !a.openNoticeUntil.After(time.Now()) {
+		t.Fatalf("busy launch did not request a retry: %q, %v", a.projectPath, a.openNoticeUntil)
+	}
+	a.picking = false
+	view := ui.NewTester(a.view, 930, 690)
+	if !view.HasText("当前操作进行中，请稍后再次打开项目") || a.projectPath != "" {
+		t.Fatal("busy request was queued or its retry message was missing")
+	}
+	a.openLaunchPaths(paths)
+	if a.projectPath != path || !a.openNoticeUntil.IsZero() {
+		t.Fatalf("retry opened %q, notice = %v", a.projectPath, a.openNoticeUntil)
+	}
+	a.projectDirty = true
+	a.openLaunchPaths(paths)
+	if !a.projectDirty || a.picking {
+		t.Fatal("opening the same project disturbed unsaved edits")
+	}
+}
+
+func TestCommandPalette(t *testing.T) {
+	item := &asset{name: "口播.wav", info: media.Info{Duration: 5 * timeline.Second}}
+	a := &app{opts: defaultFilterOptions(), assets: []*asset{item}, selected: item}
+	view := ui.NewTester(a.view, 930, 690)
+	if err := view.Click("口播.wav"); err != nil || !view.Focused("口播.wav") {
+		t.Fatalf("cannot focus the opener: %v", err)
+	}
+	view.Key(commandPaletteModifier(), ui.KeySlash)
+	if !a.commands.Open || !view.Focused("命令面板") {
+		t.Fatal("shortcut did not focus the command search")
+	}
+	if dialog, ok := view.AccessByRole(ui.RoleDialog, "命令面板"); !ok || dialog.Bounds.X < 0 || dialog.Bounds.Y < 0 ||
+		dialog.Bounds.W <= 0 || dialog.Bounds.H <= 0 || dialog.Bounds.X+dialog.Bounds.W > 930 || dialog.Bounds.Y+dialog.Bounds.H > 690 {
+		t.Fatalf("command palette exceeds the minimum window: %+v", dialog.Bounds)
+	}
+	if match, ok := view.AccessByRole(ui.RoleOption, "播放"); !ok || !match.Disabled {
+		t.Fatal("unavailable playback was not listed as disabled")
+	}
+	view.Key(0, ui.KeyEscape)
+	if a.commands.Open || !view.Focused("口播.wav") {
+		t.Fatal("Escape did not restore opener focus")
+	}
+	view.Key(commandPaletteModifier(), ui.KeySlash)
+	view.Compose("yuanshi", 7)
+	view.Type("原始")
+	if _, ok := view.AccessByRole(ui.RoleOption, "切换到原始试听"); !ok {
+		t.Fatal("committed Chinese search did not find preview mode")
+	}
+	view.Key(0, ui.KeyEnter)
+	view.Frame()
+	view.Frame()
+	if a.commands.Open || !a.originalPreview || !view.Focused("口播.wav") {
+		t.Fatal("selection did not close, run once, and restore focus")
+	}
+}
+
+func TestPreviewThumbControls(t *testing.T) {
+	p := &testPreviewPlayer{at: 2 * time.Second}
+	item := &asset{info: media.Info{Video: true, Duration: 5 * timeline.Second}}
+	a := &app{selected: item, previewState: previewState{player: p}, timelineState: timelineState{position: 2 * timeline.Second, viewStart: timeline.Second}}
+	if state := a.previewThumbState(); state.playEnabled || !state.stopEnabled {
+		t.Fatalf("filtered preview with no retained segment: %+v", state)
+	}
+	a.originalPreview = true
+	a.togglePlay()
+	if state := a.previewThumbState(); !state.playing || !state.playEnabled || !state.stopEnabled {
+		t.Fatalf("original preview during playback: %+v", state)
+	}
+	a.stopPreviewAndRewind()
+	if state := a.previewThumbState(); state.playing || p.at != 0 || a.position != 0 || a.viewStart != 0 {
+		t.Fatalf("stop did not pause and rewind: %+v, actual position = %v", state, p.at)
+	}
+	a.picking = true
+	if state := a.previewThumbState(); state.playEnabled || state.stopEnabled {
+		t.Fatalf("busy preview controls: %+v", state)
+	}
+}

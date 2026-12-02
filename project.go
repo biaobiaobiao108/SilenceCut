@@ -614,8 +614,12 @@ func (a *app) guardProject(done func()) {
 	})
 }
 
+func (a *app) canSaveProject() bool {
+	return !a.closing && !a.busy() && (a.projectPath != "" || len(a.assets) > 0 || a.projectDirty)
+}
+
 func (a *app) chooseSaveProject(done func()) {
-	if a.busy() || a.projectPath == "" && len(a.assets) == 0 && !a.projectDirty {
+	if !a.canSaveProject() {
 		return
 	}
 	if a.projectPath != "" {
@@ -690,7 +694,7 @@ func (a *app) finishProjectSave(path, revision string) {
 }
 
 func (a *app) chooseNewProjectPath(done func()) {
-	if a.busy() || a.projectPath == "" && len(a.assets) == 0 && !a.projectDirty {
+	if !a.canSaveProject() {
 		return
 	}
 	defaultPath := "未命名" + projectExt
@@ -761,6 +765,21 @@ func (a *app) finishProjectAs(path, revision string, done func()) {
 }
 
 func isProject(path string) bool { return strings.EqualFold(filepath.Ext(path), projectExt) }
+
+func sameProjectFile(current, path string) bool {
+	if current == "" {
+		return false
+	}
+	if absolute, err := filepath.Abs(path); err == nil && absolute == current {
+		return true
+	}
+	loaded, err := os.Stat(current)
+	if err != nil {
+		return false
+	}
+	target, err := os.Stat(path)
+	return err == nil && os.SameFile(loaded, target)
+}
 
 func (a *app) chooseOpenProject() {
 	if a.busy() {

@@ -9,10 +9,15 @@ $root = Join-Path ([IO.Path]::GetTempPath()) ("silencecut-install-" + [guid]::Ne
 $installPath = Join-Path $root 'app'
 $log = Join-Path $root 'setup.log'
 $uninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\app.silencecut.desktop_is1'
+$extensionKey = 'HKCU:\Software\Classes\.silencecut'
+$projectKey = 'HKCU:\Software\Classes\SilenceCut.Project'
 foreach ($hive in @('HKCU:', 'HKLM:')) {
     if (Test-Path (Join-Path $hive $uninstallKey)) {
         throw 'Use a Windows account or runner without an existing SilenceCut installation.'
     }
+}
+if ((Test-Path $extensionKey) -or (Test-Path $projectKey)) {
+    throw 'Use a Windows account or runner without an existing .silencecut file association.'
 }
 
 New-Item -ItemType Directory -Path $root | Out-Null
@@ -31,6 +36,14 @@ try {
         if (!(Test-Path -LiteralPath (Join-Path $installPath $file) -PathType Leaf)) {
             throw "Installed file missing: $file"
         }
+    }
+    if ((Get-Item $extensionKey).GetValue('') -ne 'SilenceCut.Project' -or
+        'SilenceCut.Project' -notin (Get-Item "$extensionKey\OpenWithProgids").GetValueNames()) {
+        throw 'Installed .silencecut file association is missing.'
+    }
+    $openCommand = (Get-Item "$projectKey\shell\open\command").GetValue('')
+    if ($openCommand -cne ('"{0}\SilenceCut.exe" "%1"' -f $installPath)) {
+        throw "Unexpected project open command: $openCommand"
     }
     $previousPath = $env:PATH
     try {
@@ -59,4 +72,7 @@ try {
 if (Test-Path -LiteralPath (Join-Path $installPath 'SilenceCut.exe')) {
     throw 'Uninstaller left the app executable installed.'
 }
-Write-Output 'Windows installation, isolated launch and uninstallation passed.'
+if ((Test-Path $extensionKey) -or (Test-Path $projectKey)) {
+    throw 'Uninstaller left project file association entries installed.'
+}
+Write-Output 'Windows installation, file association, isolated launch and uninstallation passed.'

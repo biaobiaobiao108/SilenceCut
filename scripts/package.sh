@@ -125,6 +125,20 @@ case "$(uname -s)" in
   <key>CFBundleName</key><string>极速过滤</string>
   <key>CFBundleIconFile</key><string>AppIcon.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleDocumentTypes</key><array><dict>
+    <key>CFBundleTypeName</key><string>SilenceCut 项目</string>
+    <key>CFBundleTypeRole</key><string>Editor</string>
+    <key>LSHandlerRank</key><string>Owner</string>
+    <key>LSItemContentTypes</key><array><string>app.silencecut.desktop.project</string></array>
+  </dict></array>
+  <key>UTExportedTypeDeclarations</key><array><dict>
+    <key>UTTypeIdentifier</key><string>app.silencecut.desktop.project</string>
+    <key>UTTypeDescription</key><string>SilenceCut 项目</string>
+    <key>UTTypeConformsTo</key><array><string>public.data</string><string>public.content</string></array>
+    <key>UTTypeTagSpecification</key><dict>
+      <key>public.filename-extension</key><array><string>silencecut</string></array>
+    </dict>
+  </dict></array>
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$version</string>
   <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
@@ -132,6 +146,7 @@ case "$(uname -s)" in
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
+    plutil -lint "$contents/Info.plist"
     for lib in "$contents/Frameworks/"*.dylib; do
       codesign --force --sign - "$lib"
     done

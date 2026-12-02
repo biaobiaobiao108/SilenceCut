@@ -19,6 +19,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/command"
 
 	"silencecut/internal/media"
 	"silencecut/internal/timeline"
@@ -118,6 +119,7 @@ type jobState struct {
 	progress                       float64
 	picking, closing, canceling    bool
 	settingsOpen, validateSettings bool
+	openNoticeUntil                time.Time
 	refilter                       []*asset
 	refilterCount                  int
 }
@@ -132,9 +134,15 @@ type app struct {
 	previewState
 	timelineState
 	projectState
+	commands command.State
+	thumbBar previewThumbBar
 }
 
 func main() {
+	mygo.App.SetName("SilenceCut")
+	if !mygo.App.RequestSingleInstanceLock() {
+		return
+	}
 	config, err := os.UserConfigDir()
 	if err != nil {
 		log.Fatal(err)
@@ -157,6 +165,35 @@ func main() {
 		state.status = "无法启动项目恢复 · " + recoveryErr.Error()
 	}
 	defer state.recovery.close(false)
+	startupPaths := slices.Clone(os.Args[1:])
+	var earlyLaunches [][]string
+	startupReady := false
+	// Finder sends document events. Command-line launches retain their whole
+	// batch so a project mixed with another path is rejected as before.
+	mygo.App.OnOpenFile(func(path string) {
+		if !isProject(path) {
+			return
+		}
+		if !startupReady {
+			if !slices.Contains(startupPaths, path) {
+				startupPaths = append(startupPaths, path)
+			}
+			return
+		}
+		state.receiveLaunch([]string{path})
+	})
+	mygo.App.OnSecondInstance(func(args []string, workingDir string) {
+		paths := launchPaths(args, workingDir)
+		if !startupReady {
+			if len(startupPaths) == 0 {
+				startupPaths = paths
+			} else if len(paths) > 0 {
+				earlyLaunches = append(earlyLaunches, paths)
+			}
+			return
+		}
+		state.receiveLaunch(paths)
+	})
 	mygo.App.WhenReady(func() {
 		mygo.Theme.SetSource(mygo.ThemeDark)
 		state.win = mygo.NewWindow(mygo.WindowOptions{
@@ -176,6 +213,8 @@ func main() {
 			} else if err := state.win.SetIcon(icon.Bytes()); err != nil {
 				log.Print(err)
 			}
+			state.win.OnMinimize(state.minimizePreview)
+			state.win.OnRestore(state.restorePreview)
 		}
 		state.win.OnClose(func(e *mygo.CloseEvent) {
 			if !state.requestClose() {
@@ -184,6 +223,7 @@ func main() {
 		})
 		state.win.OnClosed(func() {
 			state.closing = true
+			state.stopBackgroundPreview()
 			if state.closeApproved || !state.projectDirty {
 				state.clearRecovery()
 			} else if err := state.writeRecovery(); err != nil {
@@ -194,12 +234,25 @@ func main() {
 				state.cancel()
 			}
 		})
-		switch {
-		case len(os.Args) > 1:
-			state.add(os.Args[1:])
-		case len(previous) > 0:
-			state.offerRecoveries(previous)
-		}
+		state.win.OnReadyToShow(func() {
+			state.win.Update(func() {
+				if state.closing {
+					return
+				}
+				startupReady = true
+				switch {
+				case len(startupPaths) > 0:
+					state.openLaunchPaths(startupPaths)
+				case len(previous) > 0:
+					state.offerRecoveries(previous)
+				}
+				for _, paths := range earlyLaunches {
+					state.receiveLaunch(paths)
+				}
+				startupPaths = nil
+				earlyLaunches = nil
+			})
+		})
 	})
 	err = mygo.App.Run()
 	for _, item := range previous {
@@ -209,6 +262,49 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+}
+
+func launchPaths(args []string, workingDir string) []string {
+	paths := slices.Clone(args)
+	for i, path := range paths {
+		if path != "" && !filepath.IsAbs(path) {
+			paths[i] = filepath.Join(workingDir, path)
+		}
+	}
+	return paths
+}
+
+func (a *app) receiveLaunch(paths []string) {
+	if a.win == nil || a.closing {
+		return
+	}
+	if a.win.IsMinimized() {
+		a.win.Restore()
+	}
+	a.win.Show()
+	a.win.Focus()
+	a.openLaunchPaths(paths)
+	a.win.Invalidate()
+}
+
+func (a *app) openLaunchPaths(paths []string) {
+	if a.closing || len(paths) == 0 {
+		return
+	}
+	project := slices.ContainsFunc(paths, isProject)
+	if len(paths) == 1 && project && sameProjectFile(a.projectPath, paths[0]) {
+		a.openNoticeUntil = time.Time{}
+		return
+	}
+	if a.busy() || a.waveDrag.kind != waveIdle || a.overviewDrag.active {
+		if project {
+			a.openNoticeUntil = time.Now().Add(8 * time.Second)
+		}
+		return
+	}
+	a.openNoticeUntil = time.Time{}
+	a.commands.Open = false
+	a.add(paths)
 }
 
 func (a *app) requestClose() bool {
