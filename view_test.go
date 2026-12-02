@@ -1304,6 +1304,19 @@ func TestExportControlsSeparateCurrentAndAll(t *testing.T) {
 	}
 }
 
+func TestExportSplitButtonClicksCurrent(t *testing.T) {
+	clicks := 0
+	view := ui.NewTester(func(c *ui.Context) {
+		exportAction(c, true, true, func() { clicks++ }, func(m *ui.Menu) { m.Item("导出全部") })
+	}, 240, 80)
+	if err := view.Click("导出当前素材"); err != nil {
+		t.Fatal(err)
+	}
+	if clicks != 1 {
+		t.Fatalf("export current clicks = %d, want 1", clicks)
+	}
+}
+
 func selectionExportFixture(t *testing.T) string {
 	t.Helper()
 	const rate = 48000
