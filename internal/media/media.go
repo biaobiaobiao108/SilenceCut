@@ -228,6 +228,15 @@ func ExportChoice(ctx context.Context, source, dir, base string, spans []timelin
 	return export(ctx, source, dir, base, spans, software, true, progress, audio)
 }
 
+// ExportChoiceChecked requires the source to remain the file used for editing.
+func ExportChoiceChecked(ctx context.Context, source, dir, base string, spans []timeline.Span, progress Progress, audio AudioChoice, expected os.FileInfo) (string, error) {
+	if expected == nil {
+		return "", errors.New("素材身份未知，请重新过滤")
+	}
+	software := os.Getenv("SILENCECUT_VIDEO_ACCELERATION") == "software"
+	return exportWithSource(ctx, source, dir, base, spans, software, true, progress, audio, expected)
+}
+
 type videoPipelineError struct {
 	error
 	decode bool
@@ -244,6 +253,10 @@ func pipelineError(action string, code, video C.int) error {
 var errGapSeek = errors.New("定位后无法恢复完整的音视频区间")
 
 func export(ctx context.Context, source, dir, base string, spans []timeline.Span, software, skipGaps bool, progress Progress, audio AudioChoice) (string, error) {
+	return exportWithSource(ctx, source, dir, base, spans, software, skipGaps, progress, audio, nil)
+}
+
+func exportWithSource(ctx context.Context, source, dir, base string, spans []timeline.Span, software, skipGaps bool, progress Progress, audio AudioChoice, expected os.FileInfo) (string, error) {
 	token, release, err := mediaCancellation(ctx)
 	if err != nil {
 		return "", err
@@ -252,8 +265,17 @@ func export(ctx context.Context, source, dir, base string, spans []timeline.Span
 	if len(spans) == 0 {
 		return "", errors.New("没有要导出的区间")
 	}
-	identity, err := newSourceIdentity(source)
-	if err != nil {
+	identity := sourceIdentity{file: expected}
+	if expected == nil {
+		identity, err = newSourceIdentity(source)
+		if err != nil {
+			return "", err
+		}
+	}
+	if err := identity.verify(source); err != nil {
+		if expected != nil {
+			return "", fmt.Errorf("素材已改变，请先重新过滤: %w", err)
+		}
 		return "", err
 	}
 	runtime.LockOSThread()

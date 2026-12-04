@@ -122,6 +122,20 @@ func (s *sampleSource) Read(buf []float32) (int, error) {
 	return n, nil
 }
 
+type longSampleSource struct{ sampleSource }
+
+func (*longSampleSource) SampleRate() int { return 192000 }
+func (*longSampleSource) Len() int64      { return -1 }
+
+func TestAuditionLongSourceSamplePositions(t *testing.T) {
+	start := int64(14*60*60)*timeline.Second + 500000
+	end := start + timeline.Second
+	d := newAuditionDecoder(&longSampleSource{}, nil, []timeline.Clip{{Span: timeline.Span{Start: start, End: end}, Keep: true}})
+	if len(d.spans) != 1 || d.spans[0].sourceStart != (14*60*60*192000+96000) || d.Len() != 192000 {
+		t.Fatalf("incorrect long source positions: %+v, length %d", d.spans, d.Len())
+	}
+}
+
 func TestAuditionReadsOnlyRetainedSamples(t *testing.T) {
 	// The loud samples stand in for a manually removed sound, including at both ends.
 	src := &sampleSource{samples: []float32{1, .1, .2, 1, 1, .3, .4, 1}}

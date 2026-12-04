@@ -85,6 +85,9 @@ func TestExportSourceIdentityRejectsReplacement(t *testing.T) {
 	if err := identity.verify(path); err == nil {
 		t.Fatal("replacement source was accepted after a retry")
 	}
+	if _, err := ExportChoiceChecked(t.Context(), path, filepath.Dir(path), "output", []timeline.Span{{End: timeline.Second}}, discardProgress, defaultAudioChoice, identity.file); err == nil || !strings.Contains(err.Error(), "素材在读取期间已改变") {
+		t.Fatalf("export accepted a source replaced after editing: %v", err)
+	}
 }
 
 func TestExportRetryRequiresMatchingMediaClock(t *testing.T) {

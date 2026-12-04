@@ -35,8 +35,8 @@ func newAuditionDecoder(d audio.Decoder, closer io.Closer, clips []timeline.Clip
 			continue
 		}
 		// Round cut points to source samples, as in the media exporter.
-		start := (clip.Start*rate + timeline.Second/2) / timeline.Second
-		end := (clip.End*rate + timeline.Second/2) / timeline.Second
+		start := clip.Start/timeline.Second*rate + (clip.Start%timeline.Second*rate+timeline.Second/2)/timeline.Second
+		end := clip.End/timeline.Second*rate + (clip.End%timeline.Second*rate+timeline.Second/2)/timeline.Second
 		if d.Len() >= 0 {
 			end = min(end, d.Len())
 		}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -189,15 +188,8 @@ func (a *app) exportItems(items []*asset, dir string) {
 			if ctx.Err() != nil {
 				break
 			}
-			var n int
-			current, err := os.Stat(item.snapshot.path)
-			if err == nil && changed(item.snapshot.file, current) {
-				err = errors.New("素材已改变，请先重新过滤")
-			}
-			if err == nil {
-				update := func(value float64) { report((float64(index) + value) / float64(len(work))) }
-				n, err = exportAsset(ctx, item.snapshot, dir, update)
-			}
+			update := func(value float64) { report((float64(index) + value) / float64(len(work))) }
+			n, err := exportAsset(ctx, item.snapshot, dir, update)
 			count += n
 			if err != nil && !errors.Is(err, context.Canceled) {
 				failures++
@@ -230,7 +222,7 @@ func exportAsset(ctx context.Context, item asset, dir string, progress media.Pro
 	if len(spans) == 0 {
 		return 0, nil
 	}
-	_, err := media.ExportChoice(ctx, item.path, dir, base+"_已过滤", spans, progress, item.audioChoice())
+	_, err := media.ExportChoiceChecked(ctx, item.path, dir, base+"_已过滤", spans, progress, item.audioChoice(), item.file)
 	if err != nil {
 		return 0, err
 	}
@@ -293,13 +285,6 @@ func exportSelectionAsset(ctx context.Context, item asset, span timeline.Span, d
 	if span.Start < 0 || span.End <= span.Start || item.info.Duration <= 0 || span.End > item.info.Duration {
 		return "", errors.New("选区超出素材范围")
 	}
-	current, err := os.Stat(item.path)
-	if err != nil {
-		return "", err
-	}
-	if changed(item.file, current) {
-		return "", errors.New("素材已改变，请先重新过滤")
-	}
 	base := strings.TrimSuffix(item.name, filepath.Ext(item.name))
-	return media.ExportChoice(ctx, item.path, dir, base+"_原始选区", []timeline.Span{span}, progress, item.audioChoice())
+	return media.ExportChoiceChecked(ctx, item.path, dir, base+"_原始选区", []timeline.Span{span}, progress, item.audioChoice(), item.file)
 }
