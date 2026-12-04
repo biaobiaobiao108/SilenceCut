@@ -37,7 +37,7 @@
 
 ## 从源码构建
 
-需要 Go 1.27.4。Windows 使用带 GCC、GNU Make、NASM 和标准 Unix 命令的 Git Bash / MinGW 环境，生成安装包还需要 Inno Setup 6。自定义安装位置可通过 `ISCC` 指定编译器 `ISCC.exe` 的路径。macOS 使用 Xcode Command Line Tools。脚本固定 FFmpeg 8.1.3 并核对源码包 SHA-256。
+需要 `go.mod` 指定的 Go 版本。Windows 使用带 GCC、GNU Make、NASM 和标准 Unix 命令的 Git Bash / MinGW 环境，生成安装包还需要 Inno Setup 6。自定义安装位置可通过 `ISCC` 指定编译器 `ISCC.exe` 的路径。macOS 使用 Xcode Command Line Tools。构建脚本固定 FFmpeg 版本并核对源码包 SHA-256。
 
 Windows，在 Git Bash 中运行
 
