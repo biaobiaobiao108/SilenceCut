@@ -440,8 +440,7 @@ func (a *app) previewTick(c *ui.Context) {
 					c.After(previewTickInterval)
 				}
 			}
-			// AVFoundation can deliver the new picture after the frame
-			// invalidated by Seek, without waking the paused view again.
+			// AVFoundation may deliver the seek frame without waking the paused view again.
 			if !a.video.Playing() && !a.videoSeekAt.IsZero() && time.Since(a.videoSeekAt) < time.Second {
 				c.After(previewTickInterval)
 			}

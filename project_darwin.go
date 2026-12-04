@@ -26,8 +26,7 @@ func lockProjectSave(path string) (*os.File, error) {
 		}
 		return nil, err
 	}
-	// A save can replace the inode between open and flock. Verify that the
-	// lock still protects the file at path before checking its revision.
+	// A save can replace the inode after open; verify the path still refers to the locked file.
 	locked, err := f.Stat()
 	if err == nil {
 		var current os.FileInfo

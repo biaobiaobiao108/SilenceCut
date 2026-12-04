@@ -23,7 +23,6 @@ func TestFilterRejectsSourceChangeDuringAnalysis(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Replace the two-second fixture with one second while it is being analyzed.
 	wav = wav[:44+48000*2]
 	binary.LittleEndian.PutUint32(wav[4:8], uint32(len(wav)-8))
 	binary.LittleEndian.PutUint32(wav[40:44], uint32(len(wav)-44))

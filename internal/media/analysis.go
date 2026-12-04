@@ -47,9 +47,8 @@ func DetectChoice(ctx context.Context, path string, settings timeline.Settings, 
 	return result.Clips, err
 }
 
-// AnalyzeAudio decodes once to build the waveform and detect the cuts.
-// Pause presets derive their threshold from the completed waveform. On longer
-// jobs the optional preview receives an independent copy of the opening waveform.
+// AnalyzeAudio builds the waveform and cuts in one decode. Pause thresholds use
+// the completed waveform; the optional preview receives an independent opening copy.
 func AnalyzeAudio(ctx context.Context, path string, settings timeline.Settings, progress Progress, preview func(Info, []timeline.Peak)) (AudioAnalysis, error) {
 	return AnalyzeAudioChoice(ctx, path, settings, progress, preview, defaultAudioChoice)
 }

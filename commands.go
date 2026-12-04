@@ -71,7 +71,7 @@ func (a *app) paletteActions() []paletteAction {
 func (a *app) commandPalette(c *ui.Context) {
 	var items []command.Item
 	if a.commands.Open {
-		// Match Mygo's command row height so keyboard scrolling stays aligned to whole rows.
+		// Match Mygo's row height so keyboard scrolling moves by whole rows.
 		rowHeight := max(float32(48), c.Theme().FontSize*1.5+28)
 		a.commands.Height = 6 * rowHeight
 		actions := a.paletteActions()

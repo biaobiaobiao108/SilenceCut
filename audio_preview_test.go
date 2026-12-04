@@ -98,8 +98,7 @@ func TestAudioFormatWorkflow(t *testing.T) {
 				t.Fatal(err)
 			}
 			info, _, err := media.Waveform(ctx, rendered, progress)
-			// The exporter rounds cumulative time, so independent source cuts
-			// can differ by up to one sample per retained interval.
+			// The exporter rounds cumulative time per retained interval, allowing one sample of drift.
 			if err != nil || math.Abs(float64(info.Duration-cut.Len()*timeline.Second/48000)) > float64(len(kept))*22 {
 				t.Fatalf("exported %d µs, preview %d samples, error %v", info.Duration, cut.Len(), err)
 			}

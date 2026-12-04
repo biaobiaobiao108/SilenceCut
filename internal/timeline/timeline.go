@@ -181,8 +181,7 @@ const PeakSamples = 256
 type Peak struct{ Min, Max int16 }
 
 func AutomaticThreshold(peaks []Peak) float64 {
-	// Quantize the magnitude distribution to dBFS. Exclude digital silence
-	// when estimating the typical signal and the background level.
+	// Quantize magnitudes to dBFS, excluding digital silence from signal and background estimates.
 	const floor = -91
 	var bins [1 - floor]int
 	var count int
@@ -208,8 +207,7 @@ func AutomaticThreshold(peaks []Peak) float64 {
 	}
 	background, signal := percentile(20), percentile(90)
 	threshold := min(-36, signal-16)
-	// Follow a clearly separated background level while leaving room for
-	// quiet speech above it.
+	// Follow a clearly separated background while leaving room for quiet speech.
 	if background <= -36 && signal-background >= 16 {
 		threshold = min(background+6, signal-12)
 	}

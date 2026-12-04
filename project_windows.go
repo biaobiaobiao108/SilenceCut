@@ -44,8 +44,7 @@ func lockContended(err error) bool {
 }
 
 func lockProjectSave(path string) (*os.File, error) {
-	// Windows cannot replace an open destination with MoveFileEx. Lock a
-	// sibling that the OS removes automatically when its owner exits.
+	// Windows cannot replace an open destination; lock a sibling the OS removes when its owner exits.
 	digest := sha256.Sum256([]byte(strings.ToLower(filepath.Base(path))))
 	lockPath := filepath.Join(filepath.Dir(path), fmt.Sprintf(".silencecut-save-%x", digest[:16]))
 	name, err := windows.UTF16PtrFromString(lockPath)

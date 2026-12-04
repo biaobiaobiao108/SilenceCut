@@ -147,9 +147,7 @@ CutInput *cut_open(const char *path, int mode, CutCancel *cancel, CutInfo *info,
         goto fail;
     }
     AVDictionary *opts = NULL;
-    // The build enables only the demuxers exposed by the app. Keeping the
-    // protocol whitelist here prevents a crafted local file from opening a
-    // network or device resource.
+    // Restrict crafted local files to the file protocol; the build exposes no network I/O.
     av_dict_set(&opts, "protocol_whitelist", "file", 0);
     *err = avformat_open_input(&in->format, path, NULL, &opts);
     av_dict_free(&opts);
@@ -256,8 +254,7 @@ void cut_audio_stereo(CutInput *in) {
 }
 
 int cut_skip_gap(CutInput *in, int64_t after, int64_t before, int initial) {
-    // MOV/MP4 can reposition the other tracks to the selected video index entry.
-    // Leave room for reordered frames and audio decoder preroll.
+    // MOV/MP4 track repositioning needs room for reordered frames and audio preroll.
     const int64_t preroll = 2 * AV_TIME_BASE;
     if (before - after <= 2 * preroll || in->video_index < 0 ||
         !in->format->pb || !(in->format->pb->seekable & AVIO_SEEKABLE_NORMAL))

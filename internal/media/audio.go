@@ -16,8 +16,7 @@ import (
 	"silencecut/internal/timeline"
 )
 
-// AudioDecoder presents source-clock PCM to the preview mixer. Its caller
-// serializes Read, SetPosition and Close.
+// AudioDecoder presents source-clock PCM; callers serialize Read, SetPosition and Close.
 type AudioDecoder struct {
 	path             string
 	ctx              context.Context

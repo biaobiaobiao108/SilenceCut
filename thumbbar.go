@@ -115,8 +115,7 @@ func (a *app) minimizePreview() {
 	a.syncPreviewThumbBar()
 }
 
-// Media Foundation can wait for a visible frame before it starts the clock.
-// While minimized, use the same audio preview used for audio-only sources.
+// Media Foundation may need a visible frame to start; minimized video uses audio preview.
 func (a *app) startMinimizedVideo() {
 	if a.thumbBar.videoAudioCancel != nil {
 		return
@@ -200,8 +199,7 @@ func (a *app) syncBackgroundPreview(playing bool) {
 	if a.thumbBar.tick != nil {
 		return
 	}
-	// MyGo defers view frames while minimized, including the normal playhead
-	// updates and the refresh that changes the taskbar button after playback ends.
+	// MyGo defers minimized view frames, including playhead and taskbar refreshes.
 	delay := 100 * time.Millisecond
 	if playing || a.wasPlaying {
 		delay = a.nextPreviewTick()

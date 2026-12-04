@@ -13,7 +13,7 @@ case "$host" in
     command -v nasm >/dev/null || { echo "Install NASM and add it to PATH to build the Windows SDK." >&2; exit 1; }
     platform_flags='--enable-mediafoundation --enable-d3d11va --disable-d3d12va --disable-dxva2'
     encoder=h264_mf
-    # FFmpeg 8.1 builds the shared D3D11 decoder objects with the non-suffixed switches.
+    # FFmpeg 8.1 shared D3D11 decoders use the non-suffixed hwaccel names.
     hwaccels=h264_d3d11va,h264_d3d11va2,hevc_d3d11va,hevc_d3d11va2,av1_d3d11va,av1_d3d11va2,vp9_d3d11va,vp9_d3d11va2,mpeg2_d3d11va,mpeg2_d3d11va2,vc1_d3d11va,vc1_d3d11va2
     hw_scale=scale_d3d11
     ;;
@@ -55,9 +55,7 @@ if [ ! -f "$src/configure" ]; then
 fi
 cd "$src"
 if [ "$target" = mingw32 ]; then
-  # Define COM interface IDs for the standalone filter DLL.
-  # Use separate render targets for the scaler. Some drivers reject a
-  # multi-plane texture array with these bind flags.
+  # Define COM IDs and use separate scaler render targets for restrictive drivers.
   # Pass the expanded x86 object list through a response file on Windows.
   for patch_file in "$root/scripts/ffmpeg-d3d11-scale.patch" "$root/scripts/ffmpeg-mingw-response-files.patch"; do
     if ! patch --dry-run --force -R -p1 < "$patch_file" >/dev/null 2>&1; then

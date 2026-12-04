@@ -1199,7 +1199,7 @@ func (a *app) loadProjectSources(items []*asset, relink string) {
 					item.legacyAudio = false
 					item.issue, item.offline, item.exportIssue = "", false, ""
 					if len(item.history.Clips) == 0 {
-						// A crash can interrupt the first analysis. The user can retry it.
+						// A crash may interrupt the first analysis; mark it retryable.
 						item.info = media.Info{}
 						item.issue = "首次过滤未完成，请重新过滤"
 					}

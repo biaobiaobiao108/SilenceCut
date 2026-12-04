@@ -325,8 +325,7 @@ func (a *app) updatePlaybackPosition() bool {
 		clips := a.selected.history.Clips
 		if len(clips) > 0 {
 			cutPosition := position
-			// A complete short cut could otherwise fit between two UI
-			// updates. Request that seek before entering the removed range.
+			// A short cut can fit between UI updates, so seek before entering it.
 			if playing {
 				if cut, ok := upcomingVideoCut(clips, position); ok &&
 					cut.End-cut.Start <= previewTickInterval.Microseconds() &&

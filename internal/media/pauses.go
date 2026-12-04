@@ -77,8 +77,7 @@ func (d *pauseDetector) clips(ctx context.Context, settings timeline.Settings) (
 	breathLimit := reference - float32(settings.BreathMargin)
 	minimum := settings.MinPause
 	if !hasVoice {
-		// Keep the peak-based behavior for whisper-only and other material
-		// with no reliable voiced reference.
+		// Keep the peak fallback for whisper-only material with no reliable voiced reference.
 		minimum = max(minimum, 100_000)
 	}
 	at := func(i int) int64 {
@@ -126,8 +125,7 @@ func describePauseWindow(pcm []float32, pitch []float64, rate, stride, channels 
 		if level <= result.voicedLevel || level < -95 {
 			continue
 		}
-		// Average adjacent samples before measuring pitch. This keeps
-		// high-frequency turbulence from dominating the correlation.
+		// Average adjacent samples so high-frequency turbulence does not dominate correlation.
 		var mean float64
 		for i := range pitch {
 			var sum float64
@@ -153,8 +151,7 @@ func describePauseWindow(pcm []float32, pitch []float64, rate, stride, channels 
 }
 
 func pitchFrequency(samples []float64, rate int) int {
-	// A voiced period has a correlation peak after a trough. A rising
-	// or falling noise envelope can correlate at short lags without one.
+	// Voiced periods have a correlation trough before a peak; noise envelopes may not.
 	shortest := max(1, rate/400)
 	var trough bool
 	var previous float64
@@ -179,8 +176,7 @@ func pitchFrequency(samples []float64, rate int) int {
 }
 
 func sustainedPitch(windows []pauseWindow, i int) bool {
-	// Quiet voiced syllables carry similar pitch across adjacent windows.
-	// Isolated correlation peaks also occur in breaths and room noise.
+	// Require sustained pitch so isolated peaks in breaths and room noise do not qualify.
 	hz := windows[i].pitch
 	if hz == 0 {
 		return false

@@ -5,7 +5,7 @@ import (
 	"slices"
 )
 
-// Waveform keeps progressively coarser peak data for the overview and zoomed-out views.
+// Waveform stores progressively coarser peaks for overview and zoomed-out views.
 type Waveform struct {
 	levels    [][]Peak
 	Amplitude float32

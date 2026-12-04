@@ -185,8 +185,7 @@ func main() {
 	startupPaths := slices.Clone(os.Args[1:])
 	var earlyLaunches [][]string
 	startupReady := false
-	// Finder sends document events. Command-line launches retain their whole
-	// batch so a project mixed with another path is rejected as before.
+	// Finder opens separate documents; command-line batches stay whole so mixed paths are rejected.
 	mygo.App.OnOpenFile(func(path string) {
 		if !isProject(path) {
 			return

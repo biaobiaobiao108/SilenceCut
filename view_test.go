@@ -754,7 +754,6 @@ func TestWaveSelectionManipulation(t *testing.T) {
 		t.Fatalf("start grip of a short selection is unreachable: %v", a.waveDrag.kind)
 	}
 	view.Release(x(17), body)
-	// The short selection offsets its grips so both remain reachable.
 	if a.selection.Start < 17*s || a.selection.Start > 17*s+200_000 {
 		t.Fatalf("short selection could not be resized: %+v", a.selection)
 	}
