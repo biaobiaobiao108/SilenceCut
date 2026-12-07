@@ -67,12 +67,14 @@ func (a *app) showErrorDetails(message, detail string) {
 		return
 	}
 	a.picking = true
+	a.touch()
 	a.async(func() {
 		result, err := mygo.Dialog.Message(mygo.MessageOptions{
 			Parent: a.win, Type: mygo.MessageError, Title: title, Message: message, Detail: detail,
 			Buttons: []string{"复制错误", "关闭"}, DefaultButton: 1, CancelButton: 1,
 		})
 		a.win.Update(func() {
+			defer a.touch()
 			a.picking = false
 			if a.closing {
 				return

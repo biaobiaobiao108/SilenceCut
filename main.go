@@ -120,18 +120,18 @@ type player interface {
 }
 
 type jobState struct {
-	cancel                         context.CancelFunc
-	job, status, outputDir         string
-	publishedDir                   string
-	progress                       float64
-	picking, closing, canceling    bool
-	settingsOpen, validateSettings bool
-	noticeUntil                    time.Time
-	noticeText                     string
-	pendingProject                 string
-	pendingAssets                  []string
-	refilter                       []*asset
-	refilterCount                  int
+	cancel                      context.CancelFunc
+	job, status, outputDir      string
+	publishedDir                string
+	progress                    float64
+	picking, closing, canceling bool
+	validateSettings            bool
+	noticeUntil                 time.Time
+	noticeText                  string
+	pendingProject              string
+	pendingAssets               []string
+	refilter                    []*asset
+	refilterCount               int
 }
 
 type app struct {
@@ -146,6 +146,7 @@ type app struct {
 	projectState
 	commands command.State
 	thumbBar previewThumbBar
+	ui       uiSignals
 }
 
 func main() {
@@ -301,7 +302,7 @@ func (a *app) receiveLaunch(paths []string) {
 	a.win.Show()
 	a.win.Focus()
 	a.openLaunchPaths(paths)
-	a.win.Invalidate()
+	a.touch()
 }
 
 func (a *app) openLaunchPaths(paths []string) {
@@ -324,7 +325,8 @@ func (a *app) openLaunchPaths(paths []string) {
 		return
 	}
 	a.pendingProject, a.pendingAssets = "", nil
-	a.commands.Open = false
+	a.ensureUI()
+	a.commands.Open.Set(false)
 	a.add(paths)
 }
 
@@ -377,6 +379,7 @@ func (a *app) notice(message string) {
 	a.status = message
 	a.noticeText = message
 	a.noticeUntil = time.Now().Add(5 * time.Second)
+	a.touch()
 }
 
 func (a *app) busy() bool {
@@ -396,6 +399,7 @@ func (a *app) chooseFiles() {
 
 func (a *app) pick(options mygo.OpenDialogOptions, done func([]string)) {
 	a.picking = true
+	a.touch()
 	a.async(func() {
 		paths, err := mygo.Dialog.Open(options)
 		a.win.Update(func() {
@@ -408,6 +412,7 @@ func (a *app) pick(options mygo.OpenDialogOptions, done func([]string)) {
 			} else if len(paths) > 0 {
 				done(paths)
 			}
+			a.touch()
 		})
 	})
 }
@@ -453,6 +458,7 @@ func (a *app) add(paths []string) {
 		return
 	}
 	a.assets = append(a.assets, items...)
+	a.assetsChanged()
 	a.markProject()
 	if a.selected == nil {
 		a.selectAsset(items[0])
@@ -470,6 +476,7 @@ func (a *app) selectAsset(item *asset) {
 	a.previewAudioOnly = false
 	a.selection = timeline.Span{}
 	a.waveDrag, a.overviewDrag = waveGesture{}, overviewGesture{}
+	a.selectionChanged()
 	a.markProject()
 	if item != nil && !item.offline && item.info.Duration > 0 {
 		a.openPreview(item)
@@ -489,6 +496,7 @@ func (a *app) removeAsset(item *asset) {
 		return
 	}
 	a.assets = slices.Concat(a.assets[:index], a.assets[index+1:])
+	a.assetsChanged()
 	if len(a.assets) == 0 {
 		a.selectAsset(nil)
 	} else {
@@ -503,6 +511,7 @@ func (a *app) begin(job string) context.Context {
 	a.cancel, a.job, a.status, a.progress = cancel, job, "", 0
 	a.canceling = false
 	a.stopPlayback()
+	a.touch()
 	return ctx
 }
 
@@ -512,12 +521,15 @@ func (a *app) cancelJob() {
 	}
 	a.canceling = true
 	a.cancel()
+	a.touch()
 }
 
 func (a *app) end(status string) {
 	a.cancel()
 	a.cancel, a.job, a.status = nil, "", status
 	a.canceling = false
+	a.assetsChanged()
+	a.touch()
 	if a.closePending {
 		a.closePending = false
 		a.win.Close()
@@ -534,18 +546,21 @@ func (a *app) report() media.Progress {
 		a.win.Update(func() {
 			if !a.closing {
 				a.progress = max(a.progress, value)
+				a.touch()
 			}
 		})
 	}
 }
 
 func (a *app) validSettings() bool {
+	a.ensureUI()
 	_, err := a.opts.settings(0)
 	a.validateSettings = err != nil
 	if a.validateSettings {
-		a.settingsOpen = true
+		a.ui.settingsOpen.Set(true)
 		a.status = "请修正过滤设置 · " + err.Error()
 	}
+	a.touch()
 	return !a.validateSettings
 }
 
@@ -564,8 +579,11 @@ func (a *app) requestFilter(items []*asset) {
 		}
 	}
 	if count > 0 {
-		a.settingsOpen = false
+		a.ensureUI()
+		a.ui.settingsOpen.Set(false)
 		a.refilter, a.refilterCount = slices.Clone(items), count
+		a.ui.confirmRefilter.Set(true)
+		a.touch()
 		return
 	}
 	a.filter(items)
@@ -573,12 +591,12 @@ func (a *app) requestFilter(items []*asset) {
 
 func (a *app) filter(items []*asset) {
 	opts := a.opts
-	ctx := a.begin("过滤")
 	work := make([]asset, 0, len(items))
 	for _, item := range items {
 		work = append(work, *item)
 		item.analyzing = true
 	}
+	ctx := a.begin("过滤")
 	a.async(func() {
 		report := a.report()
 		var succeeded, failed int
@@ -595,6 +613,7 @@ func (a *app) filter(items []*asset) {
 					a.win.Update(func() {
 						if !a.closing && ctx.Err() == nil && item.analyzing {
 							item.pendingWave = wave
+							a.touch()
 						}
 					})
 				}
@@ -613,6 +632,8 @@ func (a *app) filter(items []*asset) {
 					item.analyzing = false
 					item.pendingWave = nil
 					item.issue = err.Error()
+					a.assetsChanged()
+					a.touch()
 				})
 				continue
 			}
@@ -637,6 +658,8 @@ func (a *app) filter(items []*asset) {
 				item.offline = false
 				item.pendingLoad = false
 				a.markProject()
+				a.assetsChanged()
+				a.selectionChanged()
 				if item == a.selected {
 					a.selection = timeline.Span{}
 					if reload {
@@ -644,6 +667,7 @@ func (a *app) filter(items []*asset) {
 						a.openPreview(item)
 					}
 				}
+				a.touch()
 			})
 		}
 		status := batchStatus("过滤", fmt.Sprintf("已过滤 %d 个素材", succeeded), succeeded, failed, "可查看错误详情", ctx.Err() != nil)

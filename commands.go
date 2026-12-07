@@ -18,10 +18,12 @@ func (a *app) openCommands() {
 	if a.closing || a.picking || len(a.refilter) != 0 || a.waveDrag.kind != waveIdle || a.overviewDrag.active {
 		return
 	}
+	a.ensureUI()
 	a.commands.Label = "命令面板"
 	a.commands.Placeholder = "搜索命令"
 	a.commands.EmptyText = "没有匹配的命令"
-	a.commands.Open = true
+	a.commands.Open.Set(true)
+	a.touch()
 }
 
 type paletteAction struct {
@@ -68,24 +70,27 @@ func (a *app) paletteActions() []paletteAction {
 	}
 }
 
-func (a *app) commandPalette(c *ui.Context) {
-	var items []command.Item
-	if a.commands.Open {
-		// Match Mygo's row height so keyboard scrolling moves by whole rows.
-		rowHeight := max(float32(48), c.Theme().FontSize*1.5+28)
-		a.commands.Height = 6 * rowHeight
-		actions := a.paletteActions()
-		items = make([]command.Item, len(actions))
-		for i, action := range actions {
-			items[i] = action.item
+func (a *app) commandPalette() {
+	a.ensureUI()
+	items := func() []command.Item {
+		a.ui.rev.Get()
+		if !a.commands.Open.Peek() {
+			return nil
 		}
+		actions := a.paletteActions()
+		out := make([]command.Item, len(actions))
+		for i, action := range actions {
+			out[i] = action.item
+		}
+		return out
 	}
-	if id, chosen := command.Palette(c, &a.commands, items); chosen {
+	command.Palette(&a.commands, items, func(id string) {
 		for _, action := range a.paletteActions() {
 			if action.item.ID == id && !action.item.Disabled {
 				action.run()
+				a.touch()
 				break
 			}
 		}
-	}
+	})
 }

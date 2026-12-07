@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"silencecut/internal/media"
@@ -53,12 +54,12 @@ func TestLongWaveformNavigation(t *testing.T) {
 	}
 	a.viewStart = 5 * timeline.Second
 	view.Frame()
-	view.Wheel(wave.X+wave.W/2, wave.Y+wave.H/2, 90, 0)
+	view.Wheel(ui.Point{X: wave.X + wave.W/2, Y: wave.Y + wave.H/2}, 90, 0, false, 0)
 	if a.viewStart <= 5*timeline.Second {
 		t.Fatalf("horizontal wheel did not move the view forward: %d µs", a.viewStart)
 	}
 	forward := a.viewStart
-	view.Wheel(wave.X+wave.W/2, wave.Y+wave.H/2, -45, 0)
+	view.Wheel(ui.Point{X: wave.X + wave.W/2, Y: wave.Y + wave.H/2}, -45, 0, false, 0)
 	if a.viewStart >= forward {
 		t.Fatalf("horizontal wheel did not move the view back: %d µs", a.viewStart)
 	}
@@ -69,7 +70,7 @@ func TestLongWaveformNavigation(t *testing.T) {
 			t.Fatalf("got %d µs, want %d ± %d", got, want, tolerance)
 		}
 	}
-	view.ClickAt(wave.X+wave.W/2, wave.Y+wave.H/2)
+	view.ClickAt(ui.Point{X: wave.X + wave.W/2, Y: wave.Y + wave.H/2})
 	near(a.position, 15*timeline.Second, 40_000)
 	if err := view.Click("放大波形"); err != nil {
 		t.Fatal(err)
@@ -80,26 +81,26 @@ func TestLongWaveformNavigation(t *testing.T) {
 	if !ok {
 		t.Fatal("zoom slider is missing")
 	}
-	view.ClickAt(zoom.X+zoom.W*.25, zoom.Y+zoom.H/2)
+	view.ClickAt(ui.Point{X: zoom.X + zoom.W*.25, Y: zoom.Y + zoom.H/2})
 	if a.detailLength(duration) <= 20*timeline.Second {
 		t.Fatalf("zoom slider did not zoom out: %d µs", a.detailLength(duration))
 	}
-	view.ClickAt(overview.X+overview.W*.5, overview.Y+overview.H/2)
+	view.ClickAt(ui.Point{X: overview.X + overview.W*.5, Y: overview.Y + overview.H/2})
 	near(a.position, duration/2, 500_000)
 	near(a.viewStart, a.position-a.detailLength(duration)/2, 500_000)
 	priorView, priorPosition := a.viewStart, a.position
-	view.Press(overview.X+overview.W*.5, overview.Y+overview.H/2)
-	view.Move(overview.X+overview.W*.58, overview.Y+overview.H/2)
-	view.Release(overview.X+overview.W*.58, overview.Y+overview.H/2)
+	view.PressButton(ui.Point{X: overview.X + overview.W*.5, Y: overview.Y + overview.H/2}, 0, 1)
+	view.MoveTo(ui.Point{X: overview.X + overview.W*.58, Y: overview.Y + overview.H/2})
+	view.ReleaseButton(ui.Point{X: overview.X + overview.W*.58, Y: overview.Y + overview.H/2}, 0)
 	near(a.viewStart, priorView+int64(float64(duration)*.08), 500_000)
 	near(a.position, priorPosition, 0)
 
 	a.viewStart, a.viewLength = 0, 30*timeline.Second
 	view.Frame()
 	x := func(second float32) float32 { return wave.X + wave.W*second/30 }
-	view.Press(x(5), wave.Y+rulerHeight+4)
-	view.Move(x(5.5), wave.Y+rulerHeight+4)
-	view.Release(x(5.5), wave.Y+rulerHeight+4)
+	view.PressButton(ui.Point{X: x(5), Y: wave.Y + rulerHeight + 4}, 0, 1)
+	view.MoveTo(ui.Point{X: x(5.5), Y: wave.Y + rulerHeight + 4})
+	view.ReleaseButton(ui.Point{X: x(5.5), Y: wave.Y + rulerHeight + 4}, 0)
 	near(item.history.Clips[0].End, 5_500_000, 40_000)
 	if !item.history.CanUndo() {
 		t.Fatal("moving a boundary must be undoable")
@@ -108,9 +109,9 @@ func TestLongWaveformNavigation(t *testing.T) {
 		t.Fatal(err)
 	}
 	near(item.history.Clips[0].End, 5_000_000, 0)
-	view.Press(x(1), wave.Y+wave.H/2)
-	view.Move(x(2), wave.Y+wave.H/2)
-	view.Release(x(2), wave.Y+wave.H/2)
+	view.PressButton(ui.Point{X: x(1), Y: wave.Y + wave.H/2}, 0, 1)
+	view.MoveTo(ui.Point{X: x(2), Y: wave.Y + wave.H/2})
+	view.ReleaseButton(ui.Point{X: x(2), Y: wave.Y + wave.H/2}, 0)
 	near(a.selection.Start, timeline.Second, 40_000)
 	near(a.selection.End, 2*timeline.Second, 40_000)
 	if err := view.Click("移除"); err != nil || item.history.Clips[1].Keep {
@@ -214,7 +215,7 @@ func TestPendingWaveformIsReadOnly(t *testing.T) {
 			info := media.Info{Duration: 90 * timeline.Second, Rate: 48000, Channels: 2, Video: true}
 			item := &asset{name: "录制.mp4", path: "recording.mp4", analyzing: true}
 			a := &app{assets: []*asset{item}, selected: item, jobState: jobState{cancel: func() {}, job: "过滤"}, opts: filterOptions{preset: "中等"}}
-			view := ui.NewTester(a.view, size[0], size[1])
+			view := ui.NewTester(a.view, float32(size[0]), float32(size[1]))
 			if size[0] == 1180 {
 				view.SetPreferences(ui.Preferences{ReduceMotion: true})
 			}
@@ -223,7 +224,7 @@ func TestPendingWaveformIsReadOnly(t *testing.T) {
 			}
 			item.pendingWave = &analysisWave{info: info, wave: timeline.BuildWaveform(peaks)}
 			a.progress = .5
-			view.Frame()
+			a.touch()
 			view.Advance(revealDuration)
 			wave, ok := view.Find("正在分析的音频波形")
 			if !ok || wave.W <= 0 || wave.H <= 0 || wave.Y+wave.H > float32(size[1]) {
@@ -233,7 +234,7 @@ func TestPendingWaveformIsReadOnly(t *testing.T) {
 			if pixel.G < 100 {
 				t.Fatalf("opening waveform was not drawn at the center: %v", pixel)
 			}
-			view.ClickAt(wave.X+wave.W/2, wave.Y+wave.H/2)
+			view.ClickAt(ui.Point{X: wave.X + wave.W/2, Y: wave.Y + wave.H/2})
 			if a.position != 0 || len(a.snapshot("").Assets[0].Clips) != 0 || a.snapshot("").Assets[0].Info.Duration != 0 {
 				t.Fatal("pending waveform changed the edit or project")
 			}
@@ -242,6 +243,7 @@ func TestPendingWaveformIsReadOnly(t *testing.T) {
 			}
 			item.info, item.waveform, item.pendingWave = info, item.pendingWave.wave, nil
 			item.analyzing, a.cancel = false, nil
+			a.selectionChanged()
 			view.Frame()
 			if _, ok := view.Find("音频波形和播放位置"); !ok {
 				t.Fatal("the completed waveform is missing")
@@ -258,7 +260,7 @@ func TestWorkspaceLayoutAndEdits(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			view := ui.NewTester(a.view, size[0], size[1])
+			view := ui.NewTester(a.view, float32(size[0]), float32(size[1]))
 			if !view.HasText("拖入音视频") {
 				t.Fatal("empty workspace lacks its drop target")
 			}
@@ -286,6 +288,8 @@ func TestWorkspaceLayoutAndEdits(t *testing.T) {
 			}
 			item.waveform = timeline.BuildWaveform(item.peaks)
 			a.assets, a.selected = []*asset{item}, item
+			a.assetsChanged()
+			a.selectionChanged()
 			view.Frame()
 			if _, open := view.Find("重新过滤"); open {
 				t.Fatal("filter settings are visible by default")
@@ -304,7 +308,7 @@ func TestWorkspaceLayoutAndEdits(t *testing.T) {
 			if wave.X != sideWidth+1+workspaceInset || wave.X+wave.W != float32(size[0]-workspaceInset) {
 				t.Fatalf("waveform does not span the editor column: %+v", wave)
 			}
-			view.ClickAt(wave.X+wave.W/4, wave.Y+wave.H/2)
+			view.ClickAt(ui.Point{X: wave.X + wave.W/4, Y: wave.Y + wave.H/2})
 			if a.position < timeline.Second || a.position > 1500000 {
 				t.Fatalf("waveform click sought to %d", a.position)
 			}
@@ -376,9 +380,11 @@ func TestTopbarClearsNativeWindowControls(t *testing.T) {
 	}
 	exportButton(true)
 	item.history.Clips = []timeline.Clip{{Span: timeline.Span{End: item.info.Duration}, Keep: true}}
+	a.touch()
 	view.Frame()
 	exportButton(false)
 	a.picking = true
+	a.touch()
 	view.Frame()
 	exportButton(true)
 	a.picking = false
@@ -534,64 +540,68 @@ func TestPlayheadAndBoundaryGestures(t *testing.T) {
 	x := func(s float32) float32 { return wave.X + wave.W*(s-5)/15 }
 	near := func(at, expected int64) bool { return at >= expected-2 && at <= expected+2 }
 	body, ruler, handle := wave.Y+wave.H/2, wave.Y+3, wave.Y+rulerHeight+4
-	view.Move(x(10)+5, body)
-	if view.Cursor() != ui.CursorGrab {
+	view.MoveTo(ui.Point{X: x(10) + 5, Y: body})
+	if view.Cursor() != style.CursorGrab {
 		t.Fatalf("line cursor = %v", view.Cursor())
 	}
-	view.Move(x(10), handle)
-	if view.Cursor() != ui.CursorResizeEW {
+	view.MoveTo(ui.Point{X: x(10), Y: handle})
+	if view.Cursor() != style.CursorResizeEW {
 		t.Fatalf("overlapping boundary cursor = %v", view.Cursor())
 	}
-	view.Move(x(10)+3, ruler)
-	if view.Cursor() != ui.CursorGrab {
+	view.MoveTo(ui.Point{X: x(10) + 3, Y: ruler})
+	if view.Cursor() != style.CursorGrab {
 		t.Fatalf("ruler handle cursor = %v", view.Cursor())
 	}
 	p.Play()
-	view.Press(x(10)+3, ruler)
+	view.PressButton(ui.Point{X: x(10) + 3, Y: ruler}, 0, 1)
 	if p.Playing() || a.position != 10*second || a.selection != selection || a.waveDrag.kind != wavePlayhead {
 		t.Fatalf("press moved the playhead, lost selection or failed to pause: %+v", a.waveDrag)
 	}
-	view.Move(x(11)+3, handle)
-	view.Move(x(12)+3, body)
+	view.MoveTo(ui.Point{X: x(11) + 3, Y: handle})
+	view.MoveTo(ui.Point{X: x(12) + 3, Y: body})
 	if len(p.seeks) != 2 || !near(a.position, 12*second) {
 		t.Fatalf("move was not immediate or preview was not throttled: position=%d seeks=%v", a.position, p.seeks)
 	}
 	view.Advance(33 * time.Millisecond)
-	view.Move(x(13)+3, body)
+	view.MoveTo(ui.Point{X: x(13) + 3, Y: body})
 	if len(p.seeks) != 3 {
 		t.Fatalf("preview did not seek after 33 ms: %v", p.seeks)
 	}
-	view.Release(x(14)+3, body)
+	view.ReleaseButton(ui.Point{X: x(14) + 3, Y: body}, 0)
 	if !near(a.position, 14*second) || p.seeks[len(p.seeks)-1] != a.position || p.Playing() || a.selection != selection || item.history.CanUndo() {
 		t.Fatalf("playhead release: position=%d seeks=%v selection=%v", a.position, p.seeks, a.selection)
 	}
-	view.Press(x(14), body)
-	view.Move(wave.X-20, wave.Y-40)
-	if a.position != 5*second {
-		t.Fatalf("left clamp = %d", a.position)
+	view.PressButton(ui.Point{X: x(14), Y: body}, 0, 1)
+	view.MoveTo(ui.Point{X: wave.X - 20, Y: wave.Y - 40})
+	if a.position != a.viewStart {
+		t.Fatalf("left clamp = %d, view %d", a.position, a.viewStart)
 	}
-	view.Move(wave.X+wave.W+20, wave.Y-40)
-	if a.position != 20*second {
-		t.Fatalf("right clamp = %d", a.position)
+	view.MoveTo(ui.Point{X: wave.X + wave.W + 20, Y: wave.Y - 40})
+	if a.position != a.viewStart+a.detailLength(item.info.Duration) {
+		t.Fatalf("right clamp = %d, view %d", a.position, a.viewStart)
 	}
 	view.Key(0, ui.KeyEscape)
-	view.Move(x(17), body)
-	view.Release(x(17), body)
+	view.MoveTo(ui.Point{X: x(17), Y: body})
+	view.ReleaseButton(ui.Point{X: x(17), Y: body}, 0)
 	if !near(a.position, 14*second) || a.selection != selection || p.seeks[len(p.seeks)-1] != a.position {
 		t.Fatalf("Escape did not restore playhead: position=%d selection=%v", a.position, a.selection)
 	}
-	view.Press(x(14), body)
-	view.Release(wave.X+wave.W+20, body)
+	view.PressButton(ui.Point{X: x(14), Y: body}, 0, 1)
+	view.ReleaseButton(ui.Point{X: wave.X + wave.W + 20, Y: body}, 0)
 	if a.position != 20*second || p.seeks[len(p.seeks)-1] != a.position {
 		t.Fatalf("release outside: position=%d seeks=%v", a.position, p.seeks)
 	}
-	view.ClickAt(x(10), body)
-	view.Press(x(10), handle)
-	view.Move(x(11), handle)
+	view.ClickAt(ui.Point{X: x(10), Y: body})
+	view.PressButton(ui.Point{X: x(10), Y: handle}, 0, 1)
+	revision := a.ui.timelineRev.Peek()
+	view.MoveTo(ui.Point{X: x(11), Y: handle})
 	if item.history.CanUndo() || !near(a.waveDrag.end, 11*second) {
 		t.Fatal("boundary move must preview without editing")
 	}
-	view.Release(x(12), handle)
+	if a.ui.timelineRev.Peek() == revision {
+		t.Fatal("boundary preview did not repaint the retained waveform")
+	}
+	view.ReleaseButton(ui.Point{X: x(12), Y: handle}, 0)
 	if !near(item.history.Clips[0].End, 12*second) {
 		t.Fatalf("boundary release = %d", item.history.Clips[0].End)
 	}
@@ -600,20 +610,20 @@ func TestPlayheadAndBoundaryGestures(t *testing.T) {
 		t.Fatal("boundary release must create one undo step")
 	}
 	a.selection = selection
-	view.Press(x(16), body)
-	view.Move(x(17), body)
+	view.PressButton(ui.Point{X: x(16), Y: body}, 0, 1)
+	view.MoveTo(ui.Point{X: x(17), Y: body})
 	if draft := a.waveDrag.draft; !near(draft.Start, 16*second) || !near(draft.End, 17*second) || a.selection != selection {
 		t.Fatalf("blank area did not preview a selection: draft=%v committed=%v", draft, a.selection)
 	}
 	view.Key(0, ui.KeyEscape)
-	view.Release(x(17), body)
+	view.ReleaseButton(ui.Point{X: x(17), Y: body}, 0)
 	if a.selection != selection || !near(a.position, 12*second) {
 		t.Fatal("Escape did not restore the prior selection and position")
 	}
-	view.Press(x(10), handle)
-	view.Move(x(11), handle)
+	view.PressButton(ui.Point{X: x(10), Y: handle}, 0, 1)
+	view.MoveTo(ui.Point{X: x(11), Y: handle})
 	view.Key(0, ui.KeyEscape)
-	view.Release(x(11), handle)
+	view.ReleaseButton(ui.Point{X: x(11), Y: handle}, 0)
 	if item.history.CanUndo() || item.history.Clips[0].End != 10*second || a.selection != selection {
 		t.Fatal("Escape committed a boundary edit or changed the selection")
 	}
@@ -647,8 +657,8 @@ func TestPlayheadDragPansTimelineAtEdges(t *testing.T) {
 		return wave.X + wave.W*float32(float64(at-a.viewStart)/float64(a.detailLength(duration)))
 	}
 
-	view.Press(screenX(35*second), body)
-	view.Move(wave.X+wave.W+16, body)
+	view.PressButton(ui.Point{X: screenX(35 * second), Y: body}, 0, 1)
+	view.MoveTo(ui.Point{X: wave.X + wave.W + 16, Y: body})
 	view.Advance(400 * time.Millisecond)
 	if a.viewStart <= 20*second {
 		t.Fatalf("right-edge drag did not advance the timeline: %d µs", a.viewStart)
@@ -656,12 +666,12 @@ func TestPlayheadDragPansTimelineAtEdges(t *testing.T) {
 	if a.position < a.viewStart+a.detailLength(duration)-second {
 		t.Fatalf("playhead did not stay at the advancing right edge: view %d, position %d", a.viewStart, a.position)
 	}
-	view.Release(wave.X+wave.W+16, body)
+	view.ReleaseButton(ui.Point{X: wave.X + wave.W + 16, Y: body}, 0)
 
 	a.viewStart, a.position = 60*second, 75*second
 	view.Frame()
-	view.Press(screenX(75*second), body)
-	view.Move(wave.X-16, body)
+	view.PressButton(ui.Point{X: screenX(75 * second), Y: body}, 0, 1)
+	view.MoveTo(ui.Point{X: wave.X - 16, Y: body})
 	view.Advance(400 * time.Millisecond)
 	if a.viewStart >= 60*second {
 		t.Fatalf("left-edge drag did not rewind the timeline: %d µs", a.viewStart)
@@ -670,7 +680,7 @@ func TestPlayheadDragPansTimelineAtEdges(t *testing.T) {
 		t.Fatalf("playhead did not stay at the advancing left edge: view %d, position %d", a.viewStart, a.position)
 	}
 	view.Key(0, ui.KeyEscape)
-	view.Release(wave.X-16, body)
+	view.ReleaseButton(ui.Point{X: wave.X - 16, Y: body}, 0)
 	if a.viewStart != 60*second || a.position != 75*second {
 		t.Fatalf("Escape did not restore the drag start: view %d, position %d", a.viewStart, a.position)
 	}
@@ -695,47 +705,47 @@ func TestWaveSelectionManipulation(t *testing.T) {
 		}
 	}
 	drag := func(from, to, y float32) {
-		view.Press(x(from), y)
-		view.Release(x(to), y)
+		view.PressButton(ui.Point{X: x(from), Y: y}, 0, 1)
+		view.ReleaseButton(ui.Point{X: x(to), Y: y}, 0)
 	}
 
-	view.Press(x(20), body)
-	view.Move(x(16), body)
+	view.PressButton(ui.Point{X: x(20), Y: body}, 0, 1)
+	view.MoveTo(ui.Point{X: x(16), Y: body})
 	assertSpan(a.waveDrag.draft, 16*s, 20*s)
 	assertSpan(a.selection, 0, 0)
 	if a.position != 10*s || len(p.seeks) != 1 {
 		t.Fatalf("selection preview moved or sought the playhead: %d %v", a.position, p.seeks)
 	}
-	view.Release(x(15), body)
+	view.ReleaseButton(ui.Point{X: x(15), Y: body}, 0)
 	assertSpan(a.selection, 15*s, 20*s)
 	drag(15, 12, body)
 	drag(20, 22, body)
 	assertSpan(a.selection, 12*s, 22*s)
 	drag(16, 24, body)
 	assertSpan(a.selection, 20*s, 30*s)
-	view.Press(x(25), body)
-	view.Release(wave.X-wave.W, body)
+	view.PressButton(ui.Point{X: x(25), Y: body}, 0, 1)
+	view.ReleaseButton(ui.Point{X: wave.X - wave.W, Y: body}, 0)
 	assertSpan(a.selection, 0, 10*s)
 	if a.position != 10*s || len(p.seeks) != 1 || item.history.CanUndo() {
 		t.Fatalf("selection changed playback or history: %d %v", a.position, p.seeks)
 	}
-	view.Move(x(10), body)
-	if view.Cursor() != ui.CursorResizeEW {
+	view.MoveTo(ui.Point{X: x(10), Y: body})
+	if view.Cursor() != style.CursorResizeEW {
 		t.Fatalf("selection end overlapping playhead: %v", view.Cursor())
 	}
-	view.Press(x(10), boundary)
+	view.PressButton(ui.Point{X: x(10), Y: boundary}, 0, 1)
 	if a.waveDrag.kind != waveBoundary {
 		t.Fatalf("clip trim lane lost to selection end: %v", a.waveDrag.kind)
 	}
 	view.CancelPress()
 
-	view.Press(x(5), body)
-	view.Release(x(5)+1, body)
+	view.PressButton(ui.Point{X: x(5), Y: body}, 0, 1)
+	view.ReleaseButton(ui.Point{X: x(5) + 1, Y: body}, 0)
 	assertSpan(a.selection, 0, 10*s)
 	if a.position <= 5*s || a.position >= 5*s+100_000 {
 		t.Fatalf("small movement did not click at release position: %d", a.position)
 	}
-	view.ClickAt(x(12), ruler)
+	view.ClickAt(ui.Point{X: x(12), Y: ruler})
 	assertSpan(a.selection, 0, 10*s)
 	if math.Abs(float64(a.position-12*s)) > 5 {
 		t.Fatalf("ruler did not locate: %d", a.position)
@@ -749,21 +759,21 @@ func TestWaveSelectionManipulation(t *testing.T) {
 	if a.selection.End-a.selection.Start != 1 {
 		t.Fatalf("resize crossed the fixed endpoint: %+v", a.selection)
 	}
-	view.Press(x(20)-2, body)
+	view.PressButton(ui.Point{X: x(20) - 2, Y: body}, 0, 1)
 	if a.waveDrag.kind != waveSelectStart {
 		t.Fatalf("start grip of a short selection is unreachable: %v", a.waveDrag.kind)
 	}
-	view.Release(x(17), body)
+	view.ReleaseButton(ui.Point{X: x(17), Y: body}, 0)
 	if a.selection.Start < 17*s || a.selection.Start > 17*s+200_000 {
 		t.Fatalf("short selection could not be resized: %+v", a.selection)
 	}
 	selected := a.selection
-	view.Press(x(20), body)
-	view.Move(x(24), body)
+	view.PressButton(ui.Point{X: x(20), Y: body}, 0, 1)
+	view.MoveTo(ui.Point{X: x(24), Y: body})
 	if export, ok := a.timelineSelection(item); !ok || export != selected {
 		t.Fatalf("export saw an unfinished resize: %+v", export)
 	}
-	view.Release(x(25), body)
+	view.ReleaseButton(ui.Point{X: x(25), Y: body}, 0)
 	span, ok := a.timelineSelection(item)
 	if !ok || span.Start != selected.Start || math.Abs(float64(span.End-25*s)) > 5 {
 		t.Fatalf("export did not see the final resize: %+v", span)
@@ -772,8 +782,32 @@ func TestWaveSelectionManipulation(t *testing.T) {
 		item.history.Clips[2].Span != span || !item.history.Clips[2].Keep {
 		t.Fatalf("keep did not apply the adjusted range: %v %+v", err, item.history.Clips)
 	}
-	view.ClickAt(x(28), body)
+	view.ClickAt(ui.Point{X: x(28), Y: body})
 	assertSpan(a.selection, 0, 0)
+}
+
+func TestPreviewControlsRefreshRetainedView(t *testing.T) {
+	item := &asset{
+		info: media.Info{Duration: 5 * timeline.Second, Video: true},
+		history: timeline.History{Clips: []timeline.Clip{
+			{Span: timeline.Span{End: 5 * timeline.Second}, Keep: true},
+		}},
+	}
+	p := &dragPreview{seeks: []int64{2 * timeline.Second}}
+	a := &app{selected: item, previewState: previewState{player: p}, timelineState: timelineState{position: 2 * timeline.Second}}
+	view := ui.NewTester(a.view, 1180, 790)
+	if err := view.Click("播放"); err != nil {
+		t.Fatal(err)
+	}
+	if !p.Playing() || a.ui.previewTimer == nil {
+		t.Fatal("starting playback did not schedule retained view updates")
+	}
+	if err := view.Click("停止"); err != nil {
+		t.Fatal(err)
+	}
+	if p.Playing() || a.position != 0 || a.ui.position.Peek() != 0 {
+		t.Fatalf("stopping playback left playing=%t, position=%d, shown=%d", p.Playing(), a.position, a.ui.position.Peek())
+	}
 }
 
 func TestWaveSelectionEdgePanAndOverview(t *testing.T) {
@@ -784,8 +818,8 @@ func TestWaveSelectionEdgePanAndOverview(t *testing.T) {
 	view := ui.NewTester(a.view, 1180, 790)
 	wave, _ := view.Find("音频波形和播放位置")
 	y := wave.Y + wave.H/2
-	view.Press(wave.X+wave.W/3, y)
-	view.Move(wave.X+wave.W+10, y)
+	view.PressButton(ui.Point{X: wave.X + wave.W/3, Y: y}, 0, 1)
+	view.MoveTo(ui.Point{X: wave.X + wave.W + 10, Y: y})
 	view.Advance(400 * time.Millisecond)
 	if a.viewStart <= 20*s || a.waveDrag.draft.End <= 50*s {
 		t.Fatalf("selection end did not follow the panning edge: %d %+v", a.viewStart, a.waveDrag.draft)
@@ -797,19 +831,19 @@ func TestWaveSelectionEdgePanAndOverview(t *testing.T) {
 	overview, _ := view.Find("全局波形")
 	x := func(at float32) float32 { return overview.X + overview.W*at/120 }
 	y = overview.Y + overview.H/2
-	view.Press(x(80), y)
-	view.Release(x(90), y)
+	view.PressButton(ui.Point{X: x(80), Y: y}, 0, 1)
+	view.ReleaseButton(ui.Point{X: x(90), Y: y}, 0)
 	if math.Abs(float64(a.viewStart-75*s)) > 20 || a.position != 33*s || a.selection != selection {
 		t.Fatalf("overview drag unexpectedly sought or cleared selection: %d %d %+v", a.viewStart, a.position, a.selection)
 	}
-	view.Press(x(90), y)
-	view.Move(x(105), y)
+	view.PressButton(ui.Point{X: x(90), Y: y}, 0, 1)
+	view.MoveTo(ui.Point{X: x(105), Y: y})
 	view.Key(0, ui.KeyEscape)
-	view.Release(x(105), y)
+	view.ReleaseButton(ui.Point{X: x(105), Y: y}, 0)
 	if math.Abs(float64(a.viewStart-75*s)) > 20 || a.position != 33*s {
 		t.Fatalf("overview Escape did not restore the viewport: %d %d", a.viewStart, a.position)
 	}
-	view.ClickAt(x(40), y)
+	view.ClickAt(ui.Point{X: x(40), Y: y})
 	if math.Abs(float64(a.position-40*s)) > 20 || math.Abs(float64(a.viewStart-25*s)) > 20 || a.selection != selection {
 		t.Fatalf("overview click did not center without clearing selection: %d %d %+v", a.position, a.viewStart, a.selection)
 	}
@@ -826,7 +860,7 @@ func TestKeyboardBoundaryNudging(t *testing.T) {
 	view := ui.NewTester(a.view, 1180, 790)
 	wave, _ := view.Find("音频波形和播放位置")
 	x := func(s float32) float32 { return wave.X + wave.W*(s-5)/15 }
-	view.ClickAt(x(12), wave.Y+wave.H/2)
+	view.ClickAt(ui.Point{X: x(12), Y: wave.Y + wave.H/2})
 
 	view.Key(ui.Alt, ui.KeyRight)
 	if item.history.Clips[0].End != 10*second+boundaryNudge || a.position != 10*second+boundaryNudge {
@@ -863,8 +897,8 @@ func TestSettingsDraftAndRefilterConfirmation(t *testing.T) {
 	}
 	selection := a.selection
 	for _, width := range []int{1600, 930} {
-		view.SetSize(width, 690)
-		if _, ok := view.Find("应用设置"); !ok || !a.settingsOpen || !view.HasText("请输入 0 到 10 秒") ||
+		view.Resize(float32(width), 690)
+		if _, ok := view.Find("应用设置"); !ok || !a.ui.settingsOpen.Peek() || !view.HasText("请输入 0 到 10 秒") ||
 			a.opts.before != "错" || a.position != 700_000 || a.selection != selection || a.viewLength != 2*timeline.Second {
 			t.Fatalf("resizing to %d changed the settings popup, draft, or editor state", width)
 		}
@@ -907,6 +941,8 @@ func TestProjectSourceRowsAndResume(t *testing.T) {
 		t.Fatal("a pending source should keep its original path when resumed")
 	}
 	second.pendingLoad = false
+	a.selectionChanged()
+	a.touch()
 	view.Frame()
 	if view.HasText("继续读取素材") || !view.HasText("重新定位…") {
 		t.Fatal("a checked, offline source should offer relinking")
@@ -940,6 +976,7 @@ func TestBatchStatusAndPublishedFolder(t *testing.T) {
 	a.publishedDir = a.outputDir
 	item.exportIssue = ""
 	a.status = batchStatus("导出", "已导出 1 个文件", 1, 1, "可查看错误详情", false)
+	a.touch()
 	view.Frame()
 	if !view.HasText("导出部分成功 · 已导出 1 个文件 · 1 个素材失败 · 可查看错误详情") || !view.HasText("打开导出文件夹") {
 		t.Fatal("partial export did not expose the result status and folder")
@@ -1115,7 +1152,7 @@ func TestWaveContextMenu(t *testing.T) {
 	body := wave.Y + wave.H/2
 	selection := a.selection
 
-	view.RightClickAt(x(18), body)
+	view.RightClickAt(ui.Point{X: x(18), Y: body})
 	if a.position < 18*second-40_000 || a.position > 18*second+40_000 || a.selection != selection {
 		t.Fatalf("right-click moved to %d and changed selection to %v", a.position, a.selection)
 	}
@@ -1132,14 +1169,14 @@ func TestWaveContextMenu(t *testing.T) {
 		t.Fatalf("selection edit = %+v", item.history.Clips)
 	}
 
-	view.RightClickAt(x(18), body)
+	view.RightClickAt(ui.Point{X: x(18), Y: body})
 	if err := view.ChooseMenuItem("撤销"); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(item.history.Clips, initial) {
 		t.Fatalf("undo restored %+v, want %+v", item.history.Clips, initial)
 	}
-	view.RightClickAt(x(18), body)
+	view.RightClickAt(ui.Point{X: x(18), Y: body})
 	if err := view.ChooseMenuItem("重做"); err != nil {
 		t.Fatal(err)
 	}
@@ -1147,14 +1184,14 @@ func TestWaveContextMenu(t *testing.T) {
 	if i >= len(item.history.Clips) || item.history.Clips[i].Keep {
 		t.Fatalf("redo = %+v", item.history.Clips)
 	}
-	view.RightClickAt(x(18), body)
+	view.RightClickAt(ui.Point{X: x(18), Y: body})
 	if err := view.ChooseMenuItem("撤销"); err != nil {
 		t.Fatal(err)
 	}
 
 	a.selection = timeline.Span{}
-	view.Frame()
-	view.RightClickAt(x(18), body)
+	a.paintTimeline()
+	view.RightClickAt(ui.Point{X: x(18), Y: body})
 	wantCurrent := []string{"从此处播放/暂停", "-", "保留", "移除", "-", "撤销", "重做"}
 	if !slices.Equal(view.Menu(), wantCurrent) {
 		t.Fatalf("current-clip menu = %q, want %q", view.Menu(), wantCurrent)
@@ -1162,11 +1199,11 @@ func TestWaveContextMenu(t *testing.T) {
 	if err := view.ChooseMenuItem("从此处播放/暂停"); err != nil || !p.Playing() {
 		t.Fatalf("play from menu: %v, playing %t", err, p.Playing())
 	}
-	view.RightClickAt(x(18), body)
+	view.RightClickAt(ui.Point{X: x(18), Y: body})
 	if err := view.ChooseMenuItem("从此处播放/暂停"); err != nil || p.Playing() {
 		t.Fatalf("pause from menu: %v, playing %t", err, p.Playing())
 	}
-	view.RightClickAt(x(18), body)
+	view.RightClickAt(ui.Point{X: x(18), Y: body})
 	if err := view.ChooseMenuItem("移除"); err != nil {
 		t.Fatal(err)
 	}
@@ -1174,12 +1211,12 @@ func TestWaveContextMenu(t *testing.T) {
 	if i >= len(item.history.Clips) || item.history.Clips[i].Keep {
 		t.Fatalf("current clip edit = %+v", item.history.Clips)
 	}
-	view.RightClickAt(x(18), body)
+	view.RightClickAt(ui.Point{X: x(18), Y: body})
 	if err := view.ChooseMenuItem("撤销"); err != nil {
 		t.Fatal(err)
 	}
 
-	view.ClickAt(x(17), body)
+	view.ClickAt(ui.Point{X: x(17), Y: body})
 	afterClick := a.position
 	view.Key(ui.Shift, ui.KeyF10)
 	if a.position != afterClick || !slices.Equal(view.Menu(), wantCurrent) {
@@ -1190,7 +1227,7 @@ func TestWaveContextMenu(t *testing.T) {
 	defer cancel()
 	a.cancel = cancel
 	view.Frame()
-	view.RightClickAt(x(8), body)
+	view.RightClickAt(ui.Point{X: x(8), Y: body})
 	if a.position != afterClick {
 		t.Fatalf("busy right-click moved playhead from %d to %d", afterClick, a.position)
 	}
@@ -1240,10 +1277,10 @@ func TestSelectionExportAsset(t *testing.T) {
 	wave, _ := view.Find("音频波形和播放位置")
 	x := func(fraction float32) float32 { return wave.X + wave.W*fraction }
 	y := wave.Y + wave.H/2
-	view.Press(x(.5), y)
-	view.Release(x(.625), y)
-	view.Press(x(.625), y)
-	view.Release(x(.75), y)
+	view.PressButton(ui.Point{X: x(.5), Y: y}, 0, 1)
+	view.ReleaseButton(ui.Point{X: x(.625), Y: y}, 0)
+	view.PressButton(ui.Point{X: x(.625), Y: y}, 0, 1)
+	view.ReleaseButton(ui.Point{X: x(.75), Y: y}, 0)
 	span, ok := a.timelineSelection(&item)
 	if !ok || span.Start != timeline.Second || span.End != timeline.Second+timeline.Second/2 {
 		t.Fatalf("selection for export = %+v", span)
@@ -1338,6 +1375,7 @@ func TestExportControlsSeparateCurrentAndAll(t *testing.T) {
 	}
 	view.CloseMenu()
 	current.history.Clips = []timeline.Clip{{Span: timeline.Span{End: 2 * timeline.Second}, Keep: true}}
+	state.touch()
 	view.Frame()
 	exportCurrent, _ = view.AccessByRole(ui.RoleButton, "导出当前素材")
 	if exportCurrent.Disabled || !state.canExportCurrent() {
@@ -1347,14 +1385,44 @@ func TestExportControlsSeparateCurrentAndAll(t *testing.T) {
 
 func TestExportSplitButtonClicksCurrent(t *testing.T) {
 	clicks := 0
-	view := ui.NewTester(func(c *ui.Context) {
-		exportAction(c, true, true, func() { clicks++ }, func(m *ui.Menu) { m.Item("导出全部") })
+	view := ui.NewTester(func() {
+		exportAction(true, true, func() { clicks++ }, func(m *ui.Menu) { m.Item("导出全部") })
 	}, 240, 80)
 	if err := view.Click("导出当前素材"); err != nil {
 		t.Fatal(err)
 	}
 	if clicks != 1 {
 		t.Fatalf("export current clicks = %d, want 1", clicks)
+	}
+}
+
+func TestUISignalsStayTracked(t *testing.T) {
+	item := &asset{
+		name: "口播.wav", info: media.Info{Duration: 5 * timeline.Second, Rate: 48000, Channels: 1},
+		peaks: []timeline.Peak{{Min: -1000, Max: 1000}}, waveform: timeline.BuildWaveform([]timeline.Peak{{Min: -1000, Max: 1000}}),
+		history: timeline.History{Clips: []timeline.Clip{{Span: timeline.Span{End: 5 * timeline.Second}, Keep: true}}},
+	}
+	a := &app{assets: []*asset{item}, selected: item, opts: defaultFilterOptions()}
+	view := ui.NewTester(a.view, 1180, 790)
+	if err := view.Click("过滤设置"); err != nil {
+		t.Fatal(err)
+	}
+	view.Advance(revealDuration + time.Millisecond)
+	if err := view.Click("自定义"); err != nil {
+		t.Fatal(err)
+	}
+	view.Advance(revealDuration + time.Millisecond)
+	if got := view.Untracked(); len(got) != 0 {
+		t.Fatalf("untracked reads: %v", got)
+	}
+	if got := view.OwnedWrites(); len(got) != 0 {
+		t.Fatalf("owned writes: %v", got)
+	}
+	if got := view.StaticEffects(); len(got) != 0 {
+		t.Fatalf("static effects: %v", got)
+	}
+	if got := view.StoreWrites(); len(got) != 0 {
+		t.Fatalf("store writes: %v", got)
 	}
 }
 

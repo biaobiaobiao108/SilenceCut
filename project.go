@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 
 	"silencecut/internal/media"
 	"silencecut/internal/timeline"
@@ -384,6 +383,7 @@ func (a *app) markProject() {
 		a.projectVersion++
 		a.scheduleRecovery()
 	}
+	a.touch()
 }
 
 func (a *app) projectOptions() filterOptions {
@@ -402,12 +402,11 @@ func (a *app) scheduleRecovery() {
 	}
 }
 
-func (a *app) recoveryTick(c *ui.Context) {
+func (a *app) recoveryTickOnce() {
 	if a.recoveryAt.IsZero() {
 		return
 	}
 	if delay := time.Until(a.recoveryAt); delay > 0 {
-		c.After(delay)
 		return
 	}
 	a.recoveryAt = time.Time{}
@@ -453,6 +452,7 @@ func (a *app) startAsyncRecovery() {
 				a.recoveryPending = false
 				a.scheduleRecovery()
 			}
+			a.touch()
 		})
 	})
 }
@@ -669,12 +669,14 @@ func (a *app) offerRecoveryAt(previous []*recoveryFile, index, damaged int) {
 
 func (a *app) projectPrompt(message, detail string, buttons []string, done func(int)) {
 	a.picking = true
+	a.touch()
 	a.async(func() {
 		result, err := mygo.Dialog.Message(mygo.MessageOptions{
 			Parent: a.win, Type: mygo.MessageQuestion, Title: title, Message: message, Detail: detail,
 			Buttons: buttons, DefaultButton: 0, CancelButton: len(buttons) - 1,
 		})
 		a.win.Update(func() {
+			defer a.touch()
 			a.picking = false
 			if a.closing {
 				return
@@ -755,6 +757,7 @@ func (a *app) saveProjectAsync(path string, create bool, done func(error)) {
 		}
 	}
 	a.projectSaving = true
+	a.touch()
 	a.async(func() {
 		revision, err := saveProjectFile(path, doc, publish)
 		if a.win == nil {
@@ -781,7 +784,7 @@ func (a *app) saveProjectAsync(path string, create bool, done func(error)) {
 				a.savePending, a.savePendingCall = false, nil
 				next()
 			}
-			a.win.Invalidate()
+			a.touch()
 		})
 	})
 }
@@ -836,6 +839,7 @@ func (a *app) saveProjectAsAsync(path, overwriteRevision string, done func(error
 	epoch, version := a.projectEpoch, a.projectVersion
 	doc := a.snapshot(path)
 	a.projectSaving = true
+	a.touch()
 	a.async(func() {
 		revision, err := saveProjectFile(path, doc, func(from, to string) error {
 			return publishProjectAs(from, to, overwriteRevision)
@@ -864,7 +868,7 @@ func (a *app) saveProjectAsAsync(path, overwriteRevision string, done func(error
 				a.savePending, a.savePendingCall = false, nil
 				next()
 			}
-			a.win.Invalidate()
+			a.touch()
 		})
 	})
 }
@@ -909,11 +913,13 @@ func (a *app) chooseNewProjectPath(done func()) {
 		defaultPath = strings.TrimSuffix(a.projectPath, filepath.Ext(a.projectPath)) + " 副本" + projectExt
 	}
 	a.picking = true
+	a.touch()
 	a.async(func() {
 		path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
 			Parent: a.win, Title: "保存项目", DefaultPath: defaultPath, Filters: projectTypes,
 		})
 		a.win.Update(func() {
+			defer a.touch()
 			a.picking = false
 			if a.closing {
 				return
@@ -938,6 +944,7 @@ func (a *app) saveNewProjectPath(selected string, done func()) {
 	path := projectSavePath(selected)
 	appended := path != selected
 	a.picking = true
+	a.touch()
 	a.async(func() {
 		revision := ""
 		exists := false
@@ -949,6 +956,7 @@ func (a *app) saveNewProjectPath(selected string, done func()) {
 			err = statErr
 		}
 		a.win.Update(func() {
+			defer a.touch()
 			a.picking = false
 			if a.closing {
 				return
@@ -1013,6 +1021,7 @@ func (a *app) openProject(path string) {
 	path, err := filepath.Abs(path)
 	if err != nil {
 		a.status = "无法打开项目 · " + err.Error()
+		a.touch()
 		return
 	}
 	a.guardProject(func() {
@@ -1022,9 +1031,11 @@ func (a *app) openProject(path string) {
 
 func (a *app) readAndLoadProject(path string, recovered bool) {
 	a.picking = true
+	a.touch()
 	a.async(func() {
 		doc, revision, err := readProjectVersion(path)
 		a.win.Update(func() {
+			defer a.touch()
 			a.picking = false
 			if a.closing {
 				return
@@ -1068,7 +1079,8 @@ func (a *app) loadProject(doc projectDocument, path, revision string, recovered 
 	a.clearRecovery()
 	a.previewAudioOnly = false
 	a.validateSettings = false
-	a.settingsOpen = false
+	a.ensureUI()
+	a.ui.settingsOpen.Set(false)
 	a.projectPath, a.projectRevision, a.projectDirty = path, revision, recovered
 	a.projectEpoch++
 	a.projectVersion++
@@ -1076,6 +1088,7 @@ func (a *app) loadProject(doc projectDocument, path, revision string, recovered 
 	a.assets, a.selected = nil, nil
 	a.opts = filterOptions{preset: doc.Preset, level: doc.Level, before: doc.Before, after: doc.After, ends: doc.Ends}
 	a.savedOpts = a.opts
+	a.syncUISignals()
 	a.projectNotice = ""
 	if doc.optionsRepaired {
 		a.projectNotice = "过滤设置草稿无效，已恢复为默认值"
@@ -1119,6 +1132,9 @@ func (a *app) loadProject(doc projectDocument, path, revision string, recovered 
 			a.projectNotice = ""
 		}
 	}
+	a.assetsChanged()
+	a.selectionChanged()
+	a.touch()
 }
 
 func (a *app) resumeProjectSources() {
@@ -1161,6 +1177,9 @@ func (a *app) loadProjectSources(items []*asset, relink string) {
 	a.sourceJob = true
 	a.sourceSelected = slices.Contains(items, a.selected) && a.selected != nil && a.selected.pendingLoad
 	a.sourceProgress = 0
+	a.assetsChanged()
+	a.selectionChanged()
+	a.touch()
 	a.async(func() {
 		var bad int
 		for i, item := range items {
@@ -1175,6 +1194,7 @@ func (a *app) loadProjectSources(items []*asset, relink string) {
 				a.win.Update(func() {
 					if !a.closing && a.sourceSeq == seq {
 						a.sourceProgress = (float64(i) + f) / float64(len(items))
+						a.touch()
 					}
 				})
 			})
@@ -1218,7 +1238,9 @@ func (a *app) loadProjectSources(items []*asset, relink string) {
 				if a.selected == item && a.player == nil && !item.offline && item.info.Duration > 0 {
 					a.openPreview(item)
 				}
-				a.win.Invalidate()
+				a.assetsChanged()
+				a.selectionChanged()
+				a.touch()
 			})
 		}
 		a.win.Update(func() {
@@ -1245,7 +1267,7 @@ func (a *app) loadProjectSources(items []*asset, relink string) {
 			if a.cancel == nil {
 				a.status = status
 			}
-			a.win.Invalidate()
+			a.touch()
 		})
 	})
 }
@@ -1259,6 +1281,7 @@ func (a *app) cancelProjectSources() {
 		a.sourceCancel()
 		a.sourceCancel = nil
 	}
+	a.touch()
 }
 
 func inspectProjectSource(ctx context.Context, source string, expectedStamp sourceStamp, expected media.Info, relink, legacyAudio bool, progress media.Progress) (os.FileInfo, media.Info, []timeline.Peak, float64, error) {

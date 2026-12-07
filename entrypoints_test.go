@@ -48,6 +48,7 @@ func TestExternalProjectOpen(t *testing.T) {
 	if a.pendingProject != secondPath || !slices.Equal(a.pendingAssets, []string{"待导入.wav"}) {
 		t.Fatalf("launch requests were not handled separately: project=%q assets=%v", a.pendingProject, a.pendingAssets)
 	}
+	a.touch()
 	view.Frame()
 	if !view.HasText("打开该项目") || !view.HasText("导入已保留素材") {
 		t.Fatal("retained project and asset actions were not exposed")
@@ -72,24 +73,24 @@ func TestCommandPalette(t *testing.T) {
 		t.Fatalf("cannot focus the opener: %v", err)
 	}
 	view.Key(commandPaletteModifier(), ui.KeySlash)
-	if !a.commands.Open || !view.Focused("命令面板") {
+	if !a.commands.Open.Peek() || !view.Focused("命令面板") {
 		t.Fatal("shortcut did not focus the command search")
 	}
 	if dialog, ok := view.AccessByRole(ui.RoleDialog, "命令面板"); !ok || dialog.Bounds.X < 0 || dialog.Bounds.Y < 0 ||
 		dialog.Bounds.W <= 0 || dialog.Bounds.H <= 0 || dialog.Bounds.X+dialog.Bounds.W > 930 || dialog.Bounds.Y+dialog.Bounds.H > 690 {
 		t.Fatalf("command palette exceeds the minimum window: %+v", dialog.Bounds)
 	}
-	if match, ok := view.AccessByRole(ui.RoleOption, "播放"); !ok || !match.Disabled {
+	if match, ok := view.AccessByRole(ui.RoleListItem, "播放"); !ok || !match.Disabled {
 		t.Fatal("unavailable playback was not listed as disabled")
 	}
 	view.Key(0, ui.KeyEscape)
-	if a.commands.Open || !view.Focused("口播.wav") {
+	if a.commands.Open.Peek() || !view.Focused("口播.wav") {
 		t.Fatal("Escape did not restore opener focus")
 	}
 	view.Key(commandPaletteModifier(), ui.KeySlash)
 	view.Compose("yuanshi", 7)
 	view.Type("原始")
-	if _, ok := view.AccessByRole(ui.RoleOption, "切换到原始试听"); !ok {
+	if _, ok := view.AccessByRole(ui.RoleListItem, "切换到原始试听"); !ok {
 		t.Fatal("committed Chinese search did not find preview mode")
 	}
 	titles := map[string]bool{}
@@ -104,7 +105,7 @@ func TestCommandPalette(t *testing.T) {
 	view.Key(0, ui.KeyEnter)
 	view.Frame()
 	view.Frame()
-	if a.commands.Open || !a.originalPreview || !view.Focused("口播.wav") {
+	if a.commands.Open.Peek() || !a.originalPreview || !view.Focused("口播.wav") {
 		t.Fatal("selection did not close, run once, and restore focus")
 	}
 }
@@ -117,14 +118,14 @@ func TestTransientStatusExpiresWithoutClearingNewErrors(t *testing.T) {
 		t.Fatal("transient status was not shown")
 	}
 	a.noticeUntil = time.Now().Add(-time.Second)
-	view.Frame()
+	view.Advance(5 * time.Second)
 	if a.status != "" || view.HasText("已保存项目 · 示例.silencecut") {
 		t.Fatal("transient status did not collapse")
 	}
 	a.notice("已复制素材路径")
 	a.status = "无法保存项目 · 磁盘已满"
 	a.noticeUntil = time.Now().Add(-time.Second)
-	view.Frame()
+	view.Advance(5 * time.Second)
 	if a.status != "无法保存项目 · 磁盘已满" {
 		t.Fatal("a new error was cleared by an older transient notice")
 	}
@@ -136,7 +137,7 @@ func TestCommandPaletteScrollsByWholeRows(t *testing.T) {
 	view := ui.NewTester(a.view, 930, 690)
 	view.Key(commandPaletteModifier(), ui.KeySlash)
 
-	bounds := func(role ui.Role) ui.Rect {
+	bounds := func(role ui.AccessRole) ui.Rect {
 		t.Helper()
 		node, ok := view.AccessByRole(role, "命令面板")
 		if !ok || node.Offscreen {
@@ -144,19 +145,19 @@ func TestCommandPaletteScrollsByWholeRows(t *testing.T) {
 		}
 		return node.Bounds
 	}
-	dialog, field, list := bounds(ui.RoleDialog), bounds(ui.RoleComboBox), bounds(ui.RoleListBox)
-	first, ok := view.AccessByRole(ui.RoleOption, "打开项目")
+	dialog, field, list := bounds(ui.RoleDialog), bounds(ui.RoleComboBox), bounds(ui.RoleList)
+	first, ok := view.AccessByRole(ui.RoleListItem, "打开项目")
 	if !ok || first.Bounds.H == 0 {
 		t.Fatal("missing the first command row")
 	}
 	assertRows := func(firstPosition, selectedPosition int) {
 		t.Helper()
-		if bounds(ui.RoleDialog) != dialog || bounds(ui.RoleComboBox) != field || bounds(ui.RoleListBox) != list {
+		if bounds(ui.RoleDialog) != dialog || bounds(ui.RoleComboBox) != field || bounds(ui.RoleList) != list {
 			t.Fatal("command palette moved during keyboard navigation")
 		}
 		rows, selected := 0, 0
 		for _, node := range view.AccessAll() {
-			if node.Role != ui.RoleOption || node.Offscreen {
+			if node.Role != ui.RoleListItem || node.Offscreen {
 				continue
 			}
 			y := list.Y + float32(rows)*first.Bounds.H

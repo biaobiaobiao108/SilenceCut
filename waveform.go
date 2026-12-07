@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	s "github.com/egoist/mygo/style"
 	"silencecut/internal/timeline"
 )
 
@@ -27,10 +28,10 @@ const (
 )
 
 var (
-	waveKeptInk    = ui.Hex("#8BC8B3")
-	waveRemovedInk = ui.Hex("#EB9B8F")
-	waveOverview   = ui.Hex("#829A94")
-	overviewWindow = ui.Hex("#303C39")
+	waveKeptInk    = s.Hex("#8BC8B3")
+	waveRemovedInk = s.Hex("#EB9B8F")
+	waveOverview   = s.Hex("#829A94")
+	overviewWindow = s.Hex("#303C39")
 )
 
 type waveDragKind uint8
@@ -53,7 +54,7 @@ type waveGesture struct {
 	offset, viewStart int64
 	position          int64
 	selection, draft  timeline.Span
-	x                 float32
+	x, lastX, width   float32
 	lastSeek, lastPan time.Time
 }
 
@@ -120,6 +121,7 @@ func (a *app) setZoom(length int64) {
 	a.viewLength = length
 	a.viewStart = max(0, min(duration-length, anchor-int64(fraction*float64(length))))
 	a.scheduleRecovery()
+	a.paintTimeline()
 }
 
 func (a *app) panWave(dx float32, duration, length int64, width float32) bool {
@@ -139,11 +141,11 @@ func (a *app) panWave(dx float32, duration, length int64, width float32) bool {
 	}
 	a.viewStart = next
 	a.scheduleRecovery()
+	a.paintTimeline()
 	return true
 }
 
-func (a *app) panWaveDrag(c *ui.Context, drag *waveGesture, x, width float32, duration, length int64) bool {
-	now := c.Now()
+func (a *app) panWaveDrag(drag *waveGesture, x, width float32, duration, length int64, now time.Time) bool {
 	elapsed := now.Sub(drag.lastPan)
 	if elapsed < 0 {
 		elapsed = 0
@@ -151,7 +153,6 @@ func (a *app) panWaveDrag(c *ui.Context, drag *waveGesture, x, width float32, du
 	elapsed = min(elapsed, 50*time.Millisecond)
 	drag.lastPan = now
 	start := a.viewStart
-
 	direction, depth := 0, float32(0)
 	switch {
 	case x < waveEdgeZone:
@@ -166,10 +167,14 @@ func (a *app) panWaveDrag(c *ui.Context, drag *waveGesture, x, width float32, du
 			a.viewStart = max(0, min(duration-length, a.viewStart+int64(direction)*delta))
 		}
 		if direction < 0 && a.viewStart > 0 || direction > 0 && a.viewStart < duration-length {
-			c.After(wavePanTick)
+			a.kickWavePan()
 		}
 	}
-	return a.viewStart != start
+	if a.viewStart != start {
+		a.paintTimeline()
+		return true
+	}
+	return false
 }
 
 func clipAt(clips []timeline.Clip, at int64) int {
@@ -183,149 +188,150 @@ func (a *app) stopPlayback() {
 	a.wasPlaying = false
 }
 
-func (a *app) timeline(c *ui.Context) {
+func (a *app) timeline() {
 	item := a.selected
 	duration := item.info.Duration
-	kept := item.keptDuration()
-	allowed := !a.busy() && duration > 0
-	playable := a.previewPlayable()
-	_, current := a.editSpan()
-	length := a.detailLength(duration)
 	minLength := min(duration, detailMinimum)
-	zoom := 0.0
-	if duration > minLength {
-		zoom = math.Log(float64(duration)/float64(length)) / math.Log(float64(duration)/float64(minLength))
-	}
-	ui.Column(c.Key("timeline")).Grow(1).MinHeight(300).Gap(10).Children(func() {
-		ui.Row(c).Height(32).AlignItems(ui.Center).Gap(10).Shrink(0).Children(func() {
-			mode := 0
-			if a.originalPreview {
-				mode = 1
-			}
-			tabs := tabStrip(c.Key("preview-mode"), "试听模式", &mode, []string{"过滤后", "原始"}, true, allowed,
-				func() { a.setPreviewMode(mode == 1) })
+	ui.Column().Key("timeline").Style(s.Grow(1), s.MinHeight(300), s.Gap(10)).Children(func() {
+		ui.Row().Style(s.Height(32), s.Align(s.Center), s.Gap(10), s.NoShrink(true)).Children(func() {
+			tabs := tabStrip("试听模式", a.ui.mode, []string{"过滤后", "原始"}, true, bound(a, func() bool { return !a.busy() && duration > 0 }), func(index int) {
+				a.setPreviewMode(index == 1)
+			})
 			if item.info.Video {
 				tabs.Description("过滤后试听使用系统播放器近似跳过切点，精确结果以导出文件为准")
 			}
-			ui.Spacer(c)
-			a.timelineReadout(c, duration, kept)
+			ui.Spacer()
+			a.timelineReadout(item, duration)
 		})
-		tools := ui.Row(c.Key("timeline-tools")).Height(40).AlignItems(ui.Center).Gap(2).Shrink(0).
-			Padding(0, 5).Radius(controlRadius).Background(surface).BorderColor(border).BorderWidth(1).Label("时间轴工具")
+		tools := ui.Row().Key("timeline-tools").Style(s.Height(40), s.Align(s.Center), s.Gap(2), s.NoShrink(true), s.Padding(0, 5), s.Radius(controlRadius), s.Background(surface), s.BorderColor(border), s.BorderWidth(1)).Label("时间轴工具")
 		tools.Children(func() {
-			icon, label := iconPlay, "播放"
-			if a.player != nil && a.player.Playing() {
-				icon, label = iconPause, "暂停"
-			}
-			flatAction(c.Key("play"), label, playable, a.togglePlay).
-				Width(38).Children(func() {
-				glyph := ui.Icon(c, icon).Size(19, 19).TextColor(actionColor(playable, true))
-				if !c.Preferences().ReduceMotion {
-					glyph.ContentTransition(ui.ContentTransition{Animation: &ui.Animation{Duration: switchDuration}})
+			playing := bound(a, func() bool { return a.player != nil && a.player.Playing() })
+			flatAction(func() string {
+				if playing() {
+					return "暂停"
+				}
+				return "播放"
+			}, bound(a, a.previewPlayable), a.togglePlay).Style(s.Width(38)).Children(func() {
+				glyph := ui.Icon(func() *ui.SVG {
+					if playing() {
+						return iconPause
+					}
+					return iconPlay
+				}).Style(s.Width(19), s.Height(19), s.TextColor(func() s.Color {
+					a.ui.rev.Get()
+					return actionColor(a.previewPlayable(), true)
+				}))
+				if !ui.Current().Preferences().ReduceMotion {
+					glyph.ContentTransition(ui.ContentTransition{Animation: ui.Animation{Duration: switchDuration}})
 				}
 			})
-			iconButton(c.Key("stop"), iconStop, "停止", a.previewControlsReady(), false,
-				a.stopPreviewAndRewind).Description("停止并回到开头")
-			ui.Divider(c).Height(16).AlignSelf(ui.Center).Margin(0, 3)
-			editable := allowed && current
-			iconButton(c.Key("keep"), iconKeep, "保留", editable, false, func() { a.edit(true) })
-			iconButton(c.Key("discard"), iconDiscard, "移除", editable, false, func() { a.edit(false) })
-			iconButton(c.Key("invert"), iconInvert, "反转短段", editable && a.position < duration, false, a.invertAtPlayhead).
-				Description("从游标起反转最多 0.2 秒，止于当前片段边界")
-			ui.Divider(c).Height(16).AlignSelf(ui.Center).Margin(0, 3)
-			iconButton(c.Key("undo"), iconUndo, "撤销", allowed && item.history.CanUndo(), false, func() { a.history(false) })
-			iconButton(c.Key("redo"), iconRedo, "重做", allowed && item.history.CanRedo(), false, func() { a.history(true) })
-			iconButton(c.Key("sample-threshold"), iconSample, "采集游标处音量", allowed && len(item.peaks) > 0, false, a.sampleThreshold).
-				Description("以采集的音量作为自定义阈值")
-			ui.Spacer(c)
-			ui.Row(c.Key("zoom-controls")).Gap(3).AlignItems(ui.Center).Shrink(0).Children(func() {
-				iconButton(c.Key("zoom-out"), iconZoomOut, "缩小波形", length < duration, false,
-					func() { a.setZoom(length * 3 / 2) })
-				ui.Slider(c.Key("zoom"), &zoom, 0, 1).Width(64).Label("波形缩放").Disabled(duration <= minLength).
-					OnChange(func() {
-						a.setZoom(int64(math.Round(float64(duration) * math.Pow(float64(minLength)/float64(duration), zoom))))
-					})
-				iconButton(c.Key("zoom-in"), iconZoomIn, "放大波形", length > minLength, false,
-					func() { a.setZoom(length * 2 / 3) })
+			iconButton(iconStop, "停止", bound(a, a.previewControlsReady), false, a.stopPreviewAndRewind).Description("停止并回到开头")
+			ui.Divider().Style(s.Height(16), s.AlignSelf(s.Center), s.Margin(0, 3))
+			editable := bound(a, func() bool { _, ok := a.editSpan(); return !a.busy() && ok })
+			iconButton(iconKeep, "保留", editable, false, func() { a.edit(true) })
+			iconButton(iconDiscard, "移除", editable, false, func() { a.edit(false) })
+			iconButton(iconInvert, "反转短段", bound(a, func() bool {
+				_, ok := a.editSpan()
+				return !a.busy() && ok && a.position < duration
+			}), false, a.invertAtPlayhead).Description("从游标起反转最多 0.2 秒，止于当前片段边界")
+			ui.Divider().Style(s.Height(16), s.AlignSelf(s.Center), s.Margin(0, 3))
+			iconButton(iconUndo, "撤销", bound(a, func() bool { return !a.busy() && duration > 0 && item.history.CanUndo() }), false, func() { a.history(false) })
+			iconButton(iconRedo, "重做", bound(a, func() bool { return !a.busy() && duration > 0 && item.history.CanRedo() }), false, func() { a.history(true) })
+			iconButton(iconSample, "采集游标处音量", bound(a, func() bool { return !a.busy() && duration > 0 && len(item.peaks) > 0 }), false, a.sampleThreshold).Description("以采集的音量作为自定义阈值")
+			ui.Spacer()
+			ui.Row().Key("zoom-controls").Style(s.Gap(3), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+				iconButton(iconZoomOut, "缩小波形", bound(a, func() bool { return a.detailLength(duration) < duration }), false, func() { a.setZoom(a.detailLength(duration) * 3 / 2) })
+				ui.Slider(a.ui.zoom, 0, 1).Key("zoom").Style(s.Width(64)).Label("波形缩放").Disabled(bound(a, func() bool { return duration <= minLength })).OnChange(func() {
+					value := a.ui.zoom.Peek()
+					a.setZoom(int64(math.Round(float64(duration) * math.Pow(float64(minLength)/float64(duration), value))))
+					a.ui.zoom.Set(a.currentZoom())
+					a.touch()
+				})
+				iconButton(iconZoomIn, "放大波形", bound(a, func() bool { return a.detailLength(duration) > minLength }), false, func() { a.setZoom(a.detailLength(duration) * 2 / 3) })
 			})
 		})
 		pending := item.pendingWave
-		if !item.offline && !a.previewAudioOnly && (item.info.Video || pending != nil && pending.info.Video) {
-			ui.Box(c.Key("video-preview")).Grow(1.15).MinHeight(120).Center().
-				Radius(surfaceRadius).Background(screen).BorderColor(border).BorderWidth(1).Clip().Children(func() {
-				ready := a.video != nil && a.video.Ready()
+		ui.Show(bound(a, func() bool {
+			return !item.offline && !a.previewAudioOnly && (item.info.Video || pending != nil && pending.info.Video)
+		}), func() {
+			ui.Box().Key("video-preview").Style(s.Grow(1.15), s.MinHeight(120), s.Align(s.Center), s.Justify(s.Center), s.Radius(surfaceRadius), s.Background(screen), s.BorderColor(border), s.BorderWidth(1), s.Overflow(s.Clip)).Children(func() {
 				if a.video != nil {
-					// Building Video pumps the native decoder, including while it opens.
-					video := ui.Video(c.Key(a.previewSeq), a.video).Fill().Fit(ui.Contain)
-					target := float32(0)
-					if ready {
-						target = 1
-					}
-					if c.Preferences().ReduceMotion {
-						video.Opacity(target)
-					} else {
-						video.Opacity(video.Animate("ready", target, revealDuration))
-					}
-					if !ready && a.video.Ready() {
-						c.Invalidate()
-					}
+					video := ui.Video(a.video).Fit(ui.Contain).Key(a.previewSeq).Style(s.Width(s.Fill), s.Height(s.Fill), s.Opacity(func() float32 {
+						if a.video != nil && a.video.Ready() {
+							return 1
+						}
+						return 0
+					}))
+					_ = video
 				}
-				if !ready && pending == nil {
-					ui.Column(c.Key("video-feedback")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
-						Background(screen.Alpha(.72)).Center().Children(func() {
-						a.previewFeedback(c, item)
-					})
-				}
+				ui.Show(bound(a, func() bool {
+					return pending == nil && (a.video == nil || !a.video.Ready())
+				}), func() {
+					ui.Column().Key("video-feedback").Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0), s.Background(screen.Alpha(.72)), s.Align(s.Center), s.Justify(s.Center)).Children(func() { a.previewFeedback(item) })
+				})
 			})
-		}
-		if duration == 0 {
-			placeholder := ui.Column(c.Key("wave")).Grow(1).MinHeight(112).Radius(surfaceRadius).
-				Background(waveBack).BorderColor(border).BorderWidth(1).Clip().Center()
-			if pending != nil {
-				placeholder.Label("正在分析的音频波形").Children(func() {
-					ui.Box(c.Key(item.path)).Fill().Transition(reveal(c, &ui.Motion{}, false)).
-						Draw(func(p *ui.Painter, r ui.Rect) {
-							span := timeline.Span{End: detailDefault}
-							body := ui.Rect{X: r.X, Y: r.Y + rulerHeight, W: r.W, H: r.H - rulerHeight}
-							mid := body.Y + body.H/2
-							drawTimeRuler(p, r, span)
-							p.Line(body.X, mid, body.X+body.W, mid, 1, border)
-							a.waveColumns = pending.wave.Columns(span, pending.info.Rate, max(1, int(body.W)), a.waveColumns)
-							drawEnvelope(p, body, a.waveColumns, pending.wave.Amplitude, func(float32) ui.Color { return waveOverview })
-						})
-				})
-			} else {
-				placeholder.Padding(railInset).Children(func() {
-					switch {
-					case item.analyzing:
-						ui.Text(c, "正在分析素材…").FontSize(13).TextColor(muted)
-					case item.issue != "":
-						ui.Text(c, item.issue).Wrap().FontSize(12).TextColor(waveRemovedInk)
-					default:
-						ui.Text(c, "素材待分析").FontSize(13).TextColor(muted)
+		})
+		ui.Show(bound(a, func() bool { return duration == 0 }), func() {
+			placeholder := ui.Column().Key("wave").Style(s.Grow(1), s.MinHeight(112), s.Radius(surfaceRadius), s.Background(waveBack), s.BorderColor(border), s.BorderWidth(1), s.Overflow(s.Clip), s.Align(s.Center), s.Justify(s.Center)).
+				Label(bound(a, func() string {
+					if item.pendingWave != nil {
+						return "正在分析的音频波形"
 					}
+					return ""
+				}))
+			placeholder.Children(func() {
+				ui.Show(bound(a, func() bool { return item.pendingWave != nil }), func() {
+					pendingWave := item.pendingWave
+					ui.Box().Key(item.path).Style(s.Width(s.Fill), s.Height(s.Fill), s.Enter(s.Opacity(0)), s.Exit(s.Opacity(0)),
+						ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: revealDuration, Ease: ui.EaseOut}, Opacity: true})).Draw(func(p *ui.Painter, r ui.Rect) {
+						span := timeline.Span{End: detailDefault}
+						body := ui.Rect{X: r.X, Y: r.Y + rulerHeight, W: r.W, H: r.H - rulerHeight}
+						mid := body.Y + body.H/2
+						drawTimeRuler(p, r, span)
+						p.Line(body.X, mid, body.X+body.W, mid, 1, border)
+						a.waveColumns = pendingWave.wave.Columns(span, pendingWave.info.Rate, max(1, int(body.W)), a.waveColumns)
+						drawEnvelope(p, body, a.waveColumns, pendingWave.wave.Amplitude, func(float32) s.Color { return waveOverview })
+					})
+				}, func() {
+					ui.Column().Style(s.Padding(railInset)).Children(func() {
+						switch {
+						case item.analyzing:
+							ui.Text("正在分析素材…").Style(s.FontSize(13), s.TextColor(muted))
+						case item.issue != "":
+							ui.Text(item.issue).Style(s.FontSize(12), s.TextColor(waveRemovedInk))
+						default:
+							ui.Text("素材待分析").Style(s.FontSize(13), s.TextColor(muted))
+						}
+					})
 				})
-			}
-			ui.Box(c.Key("overview")).Height(28).Shrink(0).Radius(controlRadius).Background(waveBack).BorderColor(border).BorderWidth(1)
-		} else {
-			a.wave(c, item, duration, allowed)
-			a.overview(c, item, duration, allowed)
-		}
+			})
+			ui.Box().Key("overview").Style(s.Height(28), s.NoShrink(true), s.Radius(controlRadius), s.Background(waveBack), s.BorderColor(border), s.BorderWidth(1))
+		}, func() {
+			a.wave(item, duration)
+			a.overview(item, duration, func() bool { return !a.busy() && duration > 0 })
+		})
 	})
 }
 
-func (a *app) timelineReadout(c *ui.Context, duration, kept int64) {
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, clock(a.position)).FontFeatures("tnum").FontSize(16).Bold()
+func (a *app) timelineReadout(item *asset, duration int64) {
+	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.Text(bound(a, func() string { return clock(a.position) })).Style(s.FontFeatures("tnum"), s.FontSize(16), s.FontWeight(s.Bold))
 		if duration == 0 {
 			return
 		}
-		ui.Text(c, "/ "+clock(duration)).FontFeatures("tnum").FontSize(12).TextColor(muted)
-		label, color := "保留 "+clock(kept), waveKeptInk
-		if kept == 0 {
-			label, color = "无保留片段", waveRemovedInk
-		}
-		ui.Text(c, label).FontFeatures("tnum").FontSize(12).TextColor(color)
+		ui.Text("/ "+clock(duration)).Style(s.FontFeatures("tnum"), s.FontSize(12), s.TextColor(muted))
+		ui.Text(bound(a, func() string {
+			kept := item.keptDuration()
+			if kept == 0 {
+				return "无保留片段"
+			}
+			return "保留 " + clock(kept)
+		})).Style(s.FontFeatures("tnum"), s.FontSize(12), s.TextColor(func() s.Color {
+			if item.keptDuration() == 0 {
+				return waveRemovedInk
+			}
+			return waveKeptInk
+		}))
 	})
 }
 
@@ -334,160 +340,157 @@ func (a *app) invertAtPlayhead() {
 	i := clipAt(clips, a.position)
 	if i < len(clips) {
 		a.stopPlayback()
-		a.selected.history.Edit(timeline.Span{
-			Start: a.position, End: min(clips[i].End, a.position+200_000),
-		}, !clips[i].Keep)
+		a.selected.history.Edit(timeline.Span{Start: a.position, End: min(clips[i].End, a.position+200_000)}, !clips[i].Keep)
 		a.markProject()
 		a.selection = timeline.Span{}
+		a.touch()
 	}
 }
 
-func (a *app) wave(c *ui.Context, item *asset, duration int64, allowed bool) {
-	var waveHandle ui.Handle
-	e := ui.Box(c.Key("wave")).Grow(1).MinHeight(112).Radius(surfaceRadius).Background(waveBack).
-		BorderColor(border).BorderWidth(1).Clip().
-		Role(ui.RoleSlider).Focusable().FocusRing(true).ReadOnly(!allowed).Orientation(ui.Horizontal).
-		Range(0, float64(duration)/float64(timeline.Second), float64(a.position)/float64(timeline.Second)).Step(.1).
+func (a *app) wave(item *asset, duration int64) {
+	var e ui.Element
+	var canvas ui.Element
+	e = ui.Box().Key("wave").Style(s.Grow(1), s.MinHeight(112), s.Radius(surfaceRadius), s.Background(waveBack), s.BorderColor(border), s.BorderWidth(1), s.Overflow(s.Clip), s.Cursor(a.ui.waveCursor)).
+		Role(ui.RoleSlider).Focusable().FocusRing(true).ReadOnly(bound(a, func() bool { return a.busy() || duration <= 0 })).Orientation(ui.Horizontal).
+		Range(0, float64(duration)/float64(timeline.Second), bound(a, func() float64 { return float64(a.position) / float64(timeline.Second) })).Step(.1).
 		Label("音频波形和播放位置").
 		Description("点击定位，拖动建立选区，拖动选区内部移动，拖动两端调整范围。Escape 取消拖动或清除选区。横向滚动平移视图，左右方向键移动游标，Alt 加左右方向键调整当前片段起点，Alt+Shift 调整终点").
-		ContextMenu(a.waveMenu(item)).Bind(&waveHandle)
-	clips := item.history.Clips
-	value := clock(a.position)
-	if selected, ok := a.timelineSelection(item); ok {
-		value += " · 选区 " + clock(selected.Start) + " 至 " + clock(selected.End)
-	} else if i := clipAt(clips, a.position); i < len(clips) {
-		kind := "移除片段"
-		if clips[i].Keep {
-			kind = "保留片段"
-		}
-		value += " · " + kind
-	}
-	e.Value(value)
-	if allowed {
-		nudge := func(delta int64) {
-			a.selection = timeline.Span{}
-			a.stopPlayback()
-			a.seek(a.position + delta)
-			a.followPlayhead()
-		}
-		if a.waveDrag.kind == waveIdle {
-			if a.selection.End > a.selection.Start {
-				e.OnShortcut(0, ui.KeyEscape, func() { a.selection = timeline.Span{} })
+		Value(bound(a, func() string {
+			value := clock(a.position)
+			if selected, ok := a.timelineSelection(item); ok {
+				value += " · 选区 " + clock(selected.Start) + " 至 " + clock(selected.End)
+			} else if i := clipAt(item.history.Clips, a.position); i < len(item.history.Clips) {
+				kind := "移除片段"
+				if item.history.Clips[i].Keep {
+					kind = "保留片段"
+				}
+				value += " · " + kind
 			}
-			e.OnShortcut(0, ui.KeyLeft, func() { nudge(-100_000) })
-			e.OnShortcut(0, ui.KeyRight, func() { nudge(100_000) })
-			e.OnShortcut(ui.Alt, ui.KeyLeft, func() { a.nudgeCurrentBoundary(true, -boundaryNudge) })
-			e.OnShortcut(ui.Alt, ui.KeyRight, func() { a.nudgeCurrentBoundary(true, boundaryNudge) })
-			e.OnShortcut(ui.Alt|ui.Shift, ui.KeyLeft, func() { a.nudgeCurrentBoundary(false, -boundaryNudge) })
-			e.OnShortcut(ui.Alt|ui.Shift, ui.KeyRight, func() { a.nudgeCurrentBoundary(false, boundaryNudge) })
+			return value
+		})).
+		ContextMenu(a.waveMenu(item)).
+		OnMenuPress(func(at ui.Point) {
+			if a.selected != item || a.busy() {
+				return
+			}
+			x, _, ok := e.WindowToLocal(at.X, at.Y)
+			if !ok {
+				return
+			}
+			a.seek(a.viewStart + waveTime(x, e.Bounds().W, a.detailLength(duration)))
+			a.paintTimeline()
+		}).
+		OnPointer(func(ev ui.PointerEvent) {
+			if a.selected != item {
+				return
+			}
+			width := e.Bounds().W
+			length := a.detailLength(duration)
+			switch ev.Kind {
+			case ui.PointerPress:
+				if a.busy() || width <= 0 || a.waveDrag.kind != waveIdle || a.overviewDrag.active {
+					return
+				}
+				if ev.Button == 0 {
+					a.beginWave(item, ev.X, ev.Y, width, length, ui.Current().Now())
+					a.setWaveCursor(item, ev.X, ev.Y, width, length, true)
+				}
+			case ui.PointerMove:
+				if ev.Button == 0 && !a.busy() && width > 0 && a.waveDrag.kind != waveIdle && a.waveDrag.markMovement(ev.X, ui.Current().Now()) {
+					now := ui.Current().Now()
+					a.waveDrag.lastX, a.waveDrag.width = ev.X, width
+					a.panWaveDrag(&a.waveDrag, ev.X, width, duration, length, now)
+					a.updateWaveDrag(now, item, ev.X, width, length, true)
+					a.setWaveCursor(item, ev.X, ev.Y, width, length, true)
+				}
+			case ui.PointerRelease, ui.PointerCancel:
+				if a.waveDrag.kind == waveIdle {
+					return
+				}
+				if ev.Kind == ui.PointerCancel || ev.Button != 0 || a.busy() || width <= 0 {
+					a.cancelWave()
+				} else {
+					a.finishWave(item, ev.X, ev.Y, width, length, ui.Current().Now())
+				}
+			}
+		}).OnPointerMove(func(x, y float32) {
+		if a.selected == item {
+			a.setWaveCursor(item, x, y, e.Bounds().W, a.detailLength(duration), true)
 		}
-	}
-	length := a.detailLength(duration)
-	x, y, over := e.PointerPosition()
-	w := e.Bounds().W
-	e.HandleInput(func(ev ui.InputEvent) bool {
-		if a.selected != item {
+	}).OnHover(func(over bool) {
+		if !over && a.waveDrag.kind == waveIdle {
+			a.ui.waveCursor.Set(s.CursorCrosshair)
+		}
+	}).OnScroll(func(ev ui.ScrollEvent) bool {
+		if a.busy() || a.waveDrag.kind != waveIdle || a.overviewDrag.active {
 			return false
 		}
-		width := waveHandle.Bounds(c).W
-		length := a.detailLength(duration)
-		switch ev.Kind {
-		case ui.InputPointerDown:
-			if a.busy() || width <= 0 || a.waveDrag.kind != waveIdle || a.overviewDrag.active {
-				return false
-			}
-			switch ev.Button {
-			case 0:
-				a.beginWave(item, ev.X, ev.Y, width, length, ev.Time)
-				return true
-			case 1:
-				a.seek(a.viewStart + waveTime(ev.X, width, length))
-			}
-		case ui.InputPointerMove:
-			if ev.Button == 0 && !a.busy() && width > 0 && a.waveDrag.kind != waveIdle && a.waveDrag.markMovement(ev.X, ev.Time) {
-				a.updateWaveDrag(ev.Time, item, ev.X, width, length, true)
-				return true
-			}
-		case ui.InputPointerUp:
-			if ev.Button != 0 || a.waveDrag.kind == waveIdle {
-				return false
-			}
-			if ev.Canceled || a.busy() || width <= 0 {
-				a.cancelWave()
-			} else {
-				a.finishWave(item, ev.X, ev.Y, width, length, ev.Time)
-			}
-			return true
-		case ui.InputScroll:
-			if !a.busy() && a.waveDrag.kind == waveIdle && !a.overviewDrag.active {
-				dx := ev.DX
-				if dx == 0 && ev.Mods&ui.Shift != 0 {
-					dx = ev.DY
-				}
-				return a.panWave(dx, duration, length, width)
-			}
+		dx := ev.DX
+		if dx == 0 && ev.Mods&ui.Shift != 0 {
+			dx = ev.DY
 		}
-		return false
+		return a.panWave(dx, duration, a.detailLength(duration), e.Bounds().W)
 	})
-	if w > 0 {
-		a.trackWave(c, e, item, w, x, y, length, over, allowed)
-	}
+	e.OnShortcut(0, ui.KeyLeft, func() { a.nudgeWave(-100_000) })
+	e.OnShortcut(0, ui.KeyRight, func() { a.nudgeWave(100_000) })
+	e.OnShortcut(ui.Alt, ui.KeyLeft, func() { a.nudgeCurrentBoundary(true, -boundaryNudge) })
+	e.OnShortcut(ui.Alt, ui.KeyRight, func() { a.nudgeCurrentBoundary(true, boundaryNudge) })
+	e.OnShortcut(ui.Alt|ui.Shift, ui.KeyLeft, func() { a.nudgeCurrentBoundary(false, -boundaryNudge) })
+	e.OnShortcut(ui.Alt|ui.Shift, ui.KeyRight, func() { a.nudgeCurrentBoundary(false, boundaryNudge) })
 	e.Children(func() {
-		ui.Box(c.Key(item.path)).Fill().Transition(reveal(c, &ui.Motion{}, false)).
-			Draw(func(p *ui.Painter, r ui.Rect) { a.drawWave(p, r, item, length) })
-		if (!item.info.Video || a.previewAudioOnly) && a.previewIssue != "" {
-			ui.Box(c.Key("audio-preview-feedback")).Absolute().Right(8).Bottom(8).Radius(controlRadius).
-				Padding(6, 8).MaxWidth(max(0, w-16)).Background(rail).Children(func() { a.previewFeedback(c, item) })
+		canvas = ui.Box().Key(item.path).Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
+			a.drawWave(p, r, item, a.detailLength(duration))
+		})
+		ui.Show(bound(a, func() bool { return (!item.info.Video || a.previewAudioOnly) && a.previewIssue != "" }), func() {
+			ui.Box().Key("audio-preview-feedback").Style(s.Position(s.Absolute), s.Right(8), s.Bottom(8), s.Radius(controlRadius), s.Padding(6, 8), s.MaxWidth(func() float32 { return max(0, e.Bounds().W-16) }), s.Background(rail)).Children(func() { a.previewFeedback(item) })
+		})
+	})
+	ui.Effect(func() {
+		a.ui.timelineRev.Get()
+		if canvas.Valid() {
+			canvas.Repaint()
 		}
 	})
+}
+
+func (a *app) nudgeWave(delta int64) {
+	a.selection = timeline.Span{}
+	a.stopPlayback()
+	a.seek(a.position + delta)
+	a.followPlayhead()
+	a.paintTimeline()
 }
 
 func (a *app) waveMenu(item *asset) func(*ui.Menu) {
 	return func(m *ui.Menu) {
 		enabled := !a.busy() && a.selected == item && item.info.Duration > 0
 		playable := enabled && a.previewPlayable()
-		if m.Item("从此处播放/暂停").Disabled(!playable).Chosen() {
-			a.togglePlay()
-		}
+		m.Item("从此处播放/暂停").Disabled(!playable).OnClick(a.togglePlay)
 		if _, ok := a.timelineSelection(item); ok {
-			if m.Item("导出原始选区…").Disabled(!enabled || item.offline || item.issue != "").Chosen() {
-				a.chooseSelectionExport()
-			}
+			m.Item("导出原始选区…").Disabled(!enabled || item.offline || item.issue != "").OnClick(a.chooseSelectionExport)
 		}
 		m.Separator()
 		editable := false
 		if enabled {
 			_, editable = a.editSpan()
 		}
-		if m.Item("保留").Disabled(!editable).Chosen() {
-			a.edit(true)
-		}
-		if m.Item("移除").Disabled(!editable).Chosen() {
-			a.edit(false)
-		}
+		m.Item("保留").Disabled(!editable).OnClick(func() { a.edit(true) })
+		m.Item("移除").Disabled(!editable).OnClick(func() { a.edit(false) })
 		m.Separator()
-		if m.Item("撤销").Disabled(!enabled || !item.history.CanUndo()).Chosen() {
-			a.history(false)
-		}
-		if m.Item("重做").Disabled(!enabled || !item.history.CanRedo()).Chosen() {
-			a.history(true)
-		}
+		m.Item("撤销").Disabled(!enabled || !item.history.CanUndo()).OnClick(func() { a.history(false) })
+		m.Item("重做").Disabled(!enabled || !item.history.CanRedo()).OnClick(func() { a.history(true) })
 	}
 }
 
 func (a *app) beginWave(item *asset, x, y, width float32, length int64, now time.Time) {
 	span := timeline.Span{Start: a.viewStart, End: a.viewStart + length}
 	at := span.Start + waveTime(x, width, length)
-	clips := item.history.Clips
-	kind, boundary := waveHit(clips, span, a.selection, a.position, width, x, y, at)
+	kind, boundary := waveHit(item.history.Clips, span, a.selection, a.position, width, x, y, at)
 	a.stopPlayback()
-	drag := waveGesture{
-		kind: kind, x: x, at: at, end: at, position: a.position, selection: a.selection,
-		viewStart: a.viewStart, lastPan: now,
-	}
+	drag := waveGesture{kind: kind, x: x, lastX: x, width: width, at: at, end: at, position: a.position, selection: a.selection, viewStart: a.viewStart, lastPan: now}
 	switch kind {
 	case waveBoundary:
-		left, right := clips[boundary], clips[boundary+1]
+		left, right := item.history.Clips[boundary], item.history.Clips[boundary+1]
 		drag.at, drag.end, drag.min, drag.max, drag.leftKeep = left.End, left.End, left.Start, right.End, left.Keep
 	case wavePlayhead:
 		drag.end, drag.offset = a.position, a.position-at
@@ -499,41 +502,6 @@ func (a *app) beginWave(item *asset, x, y, width float32, length int64, now time
 		drag.offset = a.selection.End - at
 	}
 	a.waveDrag = drag
-}
-
-func (a *app) trackWave(c *ui.Context, e ui.Element, item *asset, w, x, y float32, length int64, over, allowed bool) {
-	drag := &a.waveDrag
-	if !allowed {
-		if drag.kind != waveIdle {
-			a.cancelWave()
-		}
-		return
-	}
-	if a.overviewDrag.active || !over && drag.kind == waveIdle {
-		return
-	}
-	kind := drag.kind
-	if kind == waveIdle {
-		span := timeline.Span{Start: a.viewStart, End: a.viewStart + length}
-		kind, _ = waveHit(item.history.Clips, span, a.selection, a.position, w, x, y, span.Start+waveTime(x, w, length))
-	} else if drag.moved && kind != waveBoundary && a.panWaveDrag(c, drag, x, w, item.info.Duration, length) {
-		a.updateWaveDrag(c.Now(), item, x, w, length, true)
-	}
-	switch kind {
-	case wavePlayhead, waveSelectMove, waveScrub:
-		cursor := ui.CursorGrab
-		if kind == waveScrub {
-			cursor = ui.CursorCrosshair
-		}
-		if drag.moved {
-			cursor = ui.CursorGrabbing
-		}
-		e.Cursor(cursor)
-	case waveBoundary, waveSelectStart, waveSelectEnd:
-		e.Cursor(ui.CursorResizeEW)
-	default:
-		e.Cursor(ui.CursorCrosshair)
-	}
 }
 
 func (drag *waveGesture) markMovement(x float32, now time.Time) bool {
@@ -560,10 +528,12 @@ func (a *app) finishWave(item *asset, x, y, w float32, length int64, now time.Ti
 	}
 	a.scheduleRecovery()
 	*drag = waveGesture{}
+	a.touch()
 }
 
 func (a *app) updateWaveDrag(now time.Time, item *asset, x, w float32, length int64, pressed bool) {
 	drag := &a.waveDrag
+	drag.lastX, drag.width = x, w
 	duration := item.info.Duration
 	at := a.viewStart + waveTime(x, w, length)
 	target := at + drag.offset
@@ -578,8 +548,7 @@ func (a *app) updateWaveDrag(now time.Time, item *asset, x, w float32, length in
 		delta := int64(math.Round(float64(x-drag.x) / float64(w) * float64(length)))
 		drag.end = max(drag.min, min(drag.max, drag.at+delta))
 		if !pressed && drag.end != drag.at {
-			item.history.Edit(timeline.Span{Start: min(drag.at, drag.end), End: max(drag.at, drag.end)},
-				(drag.end > drag.at) == drag.leftKeep)
+			item.history.Edit(timeline.Span{Start: min(drag.at, drag.end), End: max(drag.at, drag.end)}, (drag.end > drag.at) == drag.leftKeep)
 			a.markProject()
 			a.seek(drag.end)
 		}
@@ -591,7 +560,6 @@ func (a *app) updateWaveDrag(now time.Time, item *asset, x, w float32, length in
 		drag.draft = timeline.Span{Start: drag.selection.Start, End: min(duration, max(target, drag.selection.Start+1))}
 	case waveSelectMove:
 		size := drag.selection.End - drag.selection.Start
-		// Keep the press offset even when the pointer goes beyond the viewport.
 		pointer := a.viewStart + int64(math.Round(float64(x)/float64(w)*float64(length)))
 		start := max(0, min(duration-size, drag.selection.Start+pointer-drag.at))
 		drag.draft = timeline.Span{Start: start, End: start + size}
@@ -599,10 +567,9 @@ func (a *app) updateWaveDrag(now time.Time, item *asset, x, w float32, length in
 	if !pressed && drag.draft.End > drag.draft.Start {
 		a.selection = drag.draft
 	}
+	a.paintTimeline()
 }
 
-// The position follows the pointer immediately. Keep only the latest
-// pending seek, since AVPlayer can cancel a seek when another arrives.
 func (a *app) seekDraggedPosition(now time.Time, final bool) {
 	drag := &a.waveDrag
 	if a.position == drag.end {
@@ -632,6 +599,33 @@ func (a *app) cancelWave() {
 	}
 	a.scheduleRecovery()
 	*drag = waveGesture{}
+	a.ui.waveCursor.Set(s.CursorCrosshair)
+	a.touch()
+}
+
+func (a *app) setWaveCursor(item *asset, x, y, w float32, length int64, over bool) {
+	if !over || item == nil || w <= 0 || a.overviewDrag.active {
+		a.ui.waveCursor.Set(s.CursorCrosshair)
+		return
+	}
+	drag := a.waveDrag
+	kind := drag.kind
+	if kind == waveIdle {
+		span := timeline.Span{Start: a.viewStart, End: a.viewStart + length}
+		kind, _ = waveHit(item.history.Clips, span, a.selection, a.position, w, x, y, span.Start+waveTime(x, w, length))
+	}
+	switch kind {
+	case wavePlayhead, waveSelectMove, waveScrub:
+		if drag.moved || kind == waveScrub {
+			a.ui.waveCursor.Set(s.CursorGrabbing)
+		} else {
+			a.ui.waveCursor.Set(s.CursorGrab)
+		}
+	case waveBoundary, waveSelectStart, waveSelectEnd:
+		a.ui.waveCursor.Set(s.CursorResizeEW)
+	default:
+		a.ui.waveCursor.Set(s.CursorCrosshair)
+	}
 }
 
 func waveHit(clips []timeline.Clip, span, selection timeline.Span, position int64, w, x, y float32, at int64) (waveDragKind, int) {
@@ -658,8 +652,7 @@ func waveHit(clips []timeline.Clip, span, selection timeline.Span, position int6
 			if edge >= span.Start && edge <= span.End {
 				distance := math.Abs(float64(x - selectionGripX(r, span, selection, i == 0)))
 				if distance <= best {
-					best = distance
-					kind = waveSelectStart + waveDragKind(i)
+					best, kind = distance, waveSelectStart+waveDragKind(i)
 				}
 			}
 		}
@@ -677,6 +670,9 @@ func waveHit(clips []timeline.Clip, span, selection timeline.Span, position int6
 }
 
 func waveTime(x, width float32, length int64) int64 {
+	if width <= 0 {
+		return 0
+	}
 	return int64(math.Round(float64(max(0, min(x, width))) / float64(width) * float64(length)))
 }
 
@@ -699,7 +695,6 @@ func selectionGripX(r ui.Rect, span, selection timeline.Span, start bool) float3
 	left, right := timeX(r, span, selection.Start), timeX(r, span, selection.End)
 	inset := float32(selectionGrip) / 2
 	if selection.Start >= span.Start && selection.End <= span.End && right-left < selectionGrip {
-		// Keep both ends reachable when the selected time fits inside one pixel.
 		left = max(r.X+inset, min(r.X+r.W-inset-selectionGrip, (left+right-selectionGrip)/2))
 		right = left + selectionGrip
 	}
@@ -730,10 +725,8 @@ func (a *app) nudgeCurrentBoundary(start bool, delta int64) {
 		return
 	}
 	a.stopPlayback()
-	a.selected.history.Edit(
-		timeline.Span{Start: min(at, target), End: max(at, target)},
-		(target > at) == left.Keep,
-	)
+	a.selected.history.Edit(timeline.Span{Start: min(at, target), End: max(at, target)}, (target > at) == left.Keep)
 	a.markProject()
 	a.seek(target)
+	a.touch()
 }

@@ -82,7 +82,7 @@ func (a *app) syncPreviewThumbBar() {
 					a.togglePlay()
 				}
 				a.syncPreviewThumbBar()
-				a.win.Invalidate()
+				a.touch()
 			}
 		}},
 		{Icon: stopIcon, ToolTip: "停止并回到开头", Disabled: !state.stopEnabled, Click: func(*mygo.ThumbButton, *mygo.Window) {
@@ -92,7 +92,7 @@ func (a *app) syncPreviewThumbBar() {
 				}
 				a.stopPreviewAndRewind()
 				a.syncPreviewThumbBar()
-				a.win.Invalidate()
+				a.touch()
 			}
 		}},
 	})
@@ -149,7 +149,7 @@ func (a *app) startMinimizedVideo() {
 				a.togglePlay()
 			}
 			a.syncPreviewThumbBar()
-			a.win.Invalidate()
+			a.touch()
 		})
 		if !adopted && audio != nil {
 			audio.Close()
@@ -181,7 +181,7 @@ func (a *app) restorePreview() {
 		}
 	}
 	a.syncPreviewThumbBar()
-	a.win.Invalidate()
+	a.touch()
 }
 
 func (a *app) stopBackgroundPreview() {

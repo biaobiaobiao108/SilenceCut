@@ -110,7 +110,7 @@ func (a *app) startPreview(item *asset, clips []timeline.Clip, playAfterLoad boo
 			mygo.RunOnMain(func() {
 				apply()
 				a.syncPreviewThumbBar()
-				win.Invalidate()
+				a.touch()
 			})
 		}
 		if !adopted {
@@ -148,6 +148,7 @@ func (a *app) seek(position int64) {
 }
 
 func (a *app) togglePlay() {
+	defer a.touch()
 	if !a.previewPlayable() {
 		return
 	}
@@ -233,6 +234,7 @@ func (a *app) stopPreviewAndRewind() {
 		a.stopPlayback()
 		a.viewStart = 0
 		a.seek(0)
+		a.touch()
 	}
 }
 
@@ -271,6 +273,7 @@ func (a *app) togglePreviewAudioOnly() {
 		clips = item.history.Clips
 	}
 	a.startPreview(item, clips, playing)
+	a.touch()
 }
 
 func (a *app) nextPreviewTick() time.Duration {
@@ -354,4 +357,66 @@ func (a *app) updatePlaybackPosition() bool {
 		a.scheduleRecovery()
 	}
 	return playing
+}
+
+func (a *app) previewNextDelay() (time.Duration, bool) {
+	if a.player == nil && a.video == nil {
+		return 0, false
+	}
+	if a.video != nil {
+		if !a.video.Ready() {
+			return 100 * time.Millisecond, true
+		}
+		if !a.video.Playing() && !a.videoSeekAt.IsZero() && time.Since(a.videoSeekAt) < time.Second {
+			return previewTickInterval, true
+		}
+	}
+	if a.player != nil && (a.player.Playing() || a.wasPlaying) {
+		return a.nextPreviewTick(), true
+	}
+	if a.waveDrag.moved && (a.waveDrag.kind == wavePlayhead || a.waveDrag.kind == waveScrub) && a.position != a.waveDrag.end {
+		return previewTickInterval, true
+	}
+	return 0, false
+}
+
+func (a *app) previewTickOnce() {
+	now := time.Now()
+	if a.video != nil {
+		var issue string
+		if err := a.video.Err(); err != nil {
+			issue = err.Error()
+		} else if !a.video.Ready() {
+			if !a.previewSince.IsZero() && now.Sub(a.previewSince) > 5*time.Second {
+				issue = "打开原片超时"
+			}
+		} else if !a.previewSince.IsZero() {
+			a.previewSince = time.Time{}
+			if a.selected != nil {
+				if err := checkPreviewSource(a.selected.path, a.selected.file); err != nil {
+					issue = err.Error()
+				} else if a.position > 0 {
+					a.seek(a.position)
+				}
+			}
+		}
+		if issue != "" {
+			a.closePreview()
+			a.previewIssue = "无法播放原片 · " + issue
+			a.notice(a.previewIssue)
+		} else if a.video.Ready() {
+			drag := &a.waveDrag
+			if drag.moved && (drag.kind == wavePlayhead || drag.kind == waveScrub) && a.position != drag.end {
+				a.seekDraggedPosition(now, false)
+			}
+		}
+	} else if preview, ok := a.player.(interface{ Err() error }); ok {
+		if err := preview.Err(); err != nil {
+			a.closePreview()
+			a.previewIssue = err.Error()
+			a.notice(a.previewIssue)
+		}
+	}
+	a.updatePlaybackPosition()
+	a.paintTimeline()
 }

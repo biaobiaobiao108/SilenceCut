@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/video"
 
@@ -34,7 +35,7 @@ func BenchmarkNativeVideoSeek(b *testing.B) {
 	defer p.Close()
 	p.Pause()
 	b.ReportAllocs()
-	view := ui.NewTester(func(c *ui.Context) { ui.Video(c, p).Fill() }, 320, 180)
+	view := ui.NewTester(func() { ui.Video(p).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 320, 180)
 	hasFrame := func(blue bool) bool {
 		view.Frame()
 		if !p.Ready() {

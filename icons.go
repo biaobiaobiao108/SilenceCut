@@ -3,6 +3,7 @@ package main
 import (
 	_ "embed"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -38,15 +39,21 @@ var (
 	iconCommand = editorIcon(`<circle cx="10.5" cy="10.5" r="5.5"/><path d="m14.5 14.5 5 5M8 9h5M8 12h3"/>`)
 )
 
-func iconButton(c *ui.Context, icon *ui.SVG, label string, enabled, primary bool, action func()) ui.Element {
-	button := flatAction(c, label, enabled, action).Width(controlHeight)
+func iconButton[E ui.BoolValue, P ui.BoolValue](icon *ui.SVG, label string, enabled E, primary P, action func()) ui.Element {
+	button := flatAction(label, enabled, action).Style(s.Width(controlHeight))
 	button.Children(func() {
-		ui.Icon(c, icon).Size(18, 18).TextColor(actionColor(enabled, primary))
+		ui.Icon(icon).Style(
+			s.Width(18),
+			s.Height(18),
+			s.TextColor(func() s.Color {
+				return actionColor(readBool(enabled)(), readBool(primary)())
+			}),
+		)
 	})
 	return button
 }
 
-func actionColor(enabled, primary bool) ui.Color {
+func actionColor(enabled, primary bool) s.Color {
 	if !enabled {
 		return disabledInk
 	}
@@ -56,154 +63,181 @@ func actionColor(enabled, primary bool) ui.Color {
 	return ink
 }
 
-func flatAction(c *ui.Context, label string, enabled bool, action func()) ui.Element {
-	button := ui.ButtonBase(c).Role(ui.RoleButton).Label(label).Height(controlHeight).Radius(controlRadius).
-		FocusRing(true).Disabled(!enabled).OnClick(action)
-	actionFace(c, button, enabled)
+func flatAction[L ui.StringValue, E ui.BoolValue](label L, enabled E, action func()) ui.Element {
+	button := ui.ButtonBase().Role(ui.RoleButton).Label(label).Style(s.Height(controlHeight), s.Radius(controlRadius)).
+		FocusRing(true).Disabled(notBool(enabled)).OnClick(action)
+	actionFace(button, enabled)
 	return button
 }
 
-func textAction(c *ui.Context, label string, enabled bool, action func()) ui.Element {
-	button := flatAction(c, label, enabled, action).Padding(0, 9).TextColor(actionColor(enabled, false))
-	button.Children(func() { ui.Text(c, label).FontSize(13).SingleLine() })
+func textAction[L ui.StringValue, E ui.BoolValue](label L, enabled E, action func()) ui.Element {
+	button := flatAction(label, enabled, action).Style(
+		s.Padding(0, 9),
+		s.TextColor(func() s.Color { return actionColor(readBool(enabled)(), false) }),
+	)
+	button.Children(func() { ui.Text(label).Style(s.FontSize(13), s.SingleLine(true)) })
 	return button
 }
 
-func exportAction(c *ui.Context, currentEnabled, allEnabled bool, current func(), build func(*ui.Menu)) ui.Element {
-	split := ui.SplitButton(c, "")
-	face, outline := surface, border
-	if currentEnabled || allEnabled {
-		face, outline = accent.Alpha(.09), accent.Alpha(.48)
-	}
-	split.Group.Label("导出操作").Height(controlHeight).Background(face).BorderColor(outline).BorderWidth(1).
-		Disabled(!currentEnabled && !allEnabled)
-	button := split.Button.Label("导出当前素材").Padding(0, 12).Gap(6).Disabled(!currentEnabled)
+func exportAction[C ui.BoolValue, A ui.BoolValue](currentEnabled C, allEnabled A, current func(), build func(*ui.Menu)) ui.Element {
+	split := ui.SplitButton("")
+	split.Group.Label("导出操作").Style(
+		s.Height(controlHeight),
+		s.Background(func() s.Color {
+			if readBool(currentEnabled)() || readBool(allEnabled)() {
+				return accent.Alpha(.09)
+			}
+			return surface
+		}),
+		s.BorderColor(func() s.Color {
+			if readBool(currentEnabled)() || readBool(allEnabled)() {
+				return accent.Alpha(.48)
+			}
+			return border
+		}),
+		s.BorderWidth(1),
+	).Disabled(func() bool { return !readBool(currentEnabled)() && !readBool(allEnabled)() })
+	button := split.Button.Label("导出当前素材").Style(s.Padding(0, 12), s.Gap(6)).Disabled(notBool(currentEnabled))
 	button.OnClick(current)
 	button.Children(func() {
-		ui.Icon(c, iconExport).Size(18, 18).TextColor(exportInk(currentEnabled))
-		ui.Text(c, "导出").FontSize(13).FontWeight(600).SingleLine()
+		ui.Icon(iconExport).Style(
+			s.Width(18),
+			s.Height(18),
+			s.TextColor(func() s.Color { return exportInk(readBool(currentEnabled)()) }),
+		)
+		ui.Text("导出").Style(s.FontSize(13), s.FontWeight(600), s.SingleLine(true))
 	})
-	styleExportSegment(c, button, currentEnabled)
-	arrow := split.Arrow.Label("更多导出操作").Width(30).Padding(0, 0).Disabled(!allEnabled)
-	styleExportSegment(c, arrow, allEnabled)
+	styleExportSegment(button, currentEnabled)
+	arrow := split.Arrow.Label("更多导出操作").Style(s.Width(30), s.Padding(0, 0)).Disabled(notBool(allEnabled))
+	styleExportSegment(arrow, allEnabled)
 	arrow.Menu(build)
 	return split.Group
 }
 
-func styleExportSegment(c *ui.Context, button ui.Element, enabled bool) {
-	face := ui.Transparent
-	if enabled {
-		switch {
-		case button.Pressed():
-			face = accent.Alpha(.18)
-		case button.Hovered():
-			face = accent.Alpha(.10)
-		}
-		if !c.Preferences().ReduceMotion {
-			face = button.AnimateColor("export-segment-face", face, ui.Animation{Duration: hoverDuration})
-		}
-		button.Cursor(ui.CursorPointer)
-	}
-	button.Background(face).TextColor(exportInk(enabled))
+func styleExportSegment[E ui.BoolValue](button ui.Element, enabled E) {
+	button.Style(
+		s.Background(s.Transparent),
+		s.Cursor(func() s.CursorShape {
+			if readBool(enabled)() {
+				return s.CursorPointer
+			}
+			return s.CursorDefault
+		}),
+		s.Hover(s.Background(accent.Alpha(.10))),
+		s.Pressed(s.Background(accent.Alpha(.18))),
+		s.TextColor(func() s.Color { return exportInk(readBool(enabled)()) }),
+		ui.Animate(&ui.Transition{
+			Animation: ui.Animation{Duration: hoverDuration, Ease: ui.EaseOut},
+			Colors:    true,
+		}),
+	)
 }
 
-func exportInk(enabled bool) ui.Color {
+func exportInk(enabled bool) s.Color {
 	if !enabled {
 		return disabledInk
 	}
 	return accent
 }
 
-func primaryAction(c *ui.Context, label string, enabled bool, action func()) ui.Element {
-	button := ui.ButtonBase(c).Role(ui.RoleButton).Label(label).Height(controlHeight).Radius(controlRadius).
-		Padding(0, railInset).FocusRing(true).Disabled(!enabled).OnClick(action)
-	face, textColor := rail, disabledInk
-	if enabled {
-		face, textColor = accent, worktop
-		button.Cursor(ui.CursorPointer)
-		switch {
-		case button.Pressed():
-			face = accentPressed
-		case button.Hovered() && c.Preferences().ReduceMotion:
-			face = accentHover
-		case !c.Preferences().ReduceMotion:
-			hover := float32(0)
-			if button.Hovered() {
-				hover = 1
+func primaryAction[E ui.BoolValue](label string, enabled E, action func()) ui.Element {
+	button := ui.ButtonBase().Role(ui.RoleButton).Label(label).Style(
+		s.Height(controlHeight), s.Radius(controlRadius), s.Padding(0, railInset),
+		s.Cursor(func() s.CursorShape {
+			if readBool(enabled)() {
+				return s.CursorPointer
 			}
-			face = accent.Mix(accentHover, button.Animate("hover", hover, hoverDuration))
-		}
-	}
-	button.Background(face).TextColor(textColor)
-	button.Children(func() { ui.Text(c, label).FontSize(13).FontWeight(600).SingleLine() })
+			return s.CursorDefault
+		}),
+		s.Background(func() s.Color {
+			if readBool(enabled)() {
+				return accent
+			}
+			return rail
+		}),
+		s.TextColor(func() s.Color {
+			if readBool(enabled)() {
+				return worktop
+			}
+			return disabledInk
+		}),
+		s.Hover(s.Background(accentHover)),
+		s.Pressed(s.Background(accentPressed)),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: hoverDuration, Ease: ui.EaseOut}, Colors: true}),
+	).FocusRing(true).Disabled(notBool(enabled)).OnClick(action)
+	button.Children(func() { ui.Text(label).Style(s.FontSize(13), s.FontWeight(600), s.SingleLine(true)) })
 	return button
 }
 
-func actionFace(c *ui.Context, e ui.Element, enabled bool) {
-	if !enabled {
-		return
-	}
-	e.Cursor(ui.CursorPointer)
-	face := ui.Transparent
-	switch {
-	case e.Pressed():
-		face = pressedFace
-	case e.Hovered():
-		face = hoverFace
-	}
-	if c.Preferences().ReduceMotion {
-		e.Background(face)
-		return
-	}
-	e.Background(e.AnimateColor("face", face, ui.Animation{Duration: hoverDuration}))
-	pose := ui.Pose{}
-	if e.Pressed() {
-		pose.Scale = .97
-	}
-	e.AnimatePose(pose, ui.Snappy)
+func actionFace[E ui.BoolValue](e ui.Element, enabled E) {
+	e.Style(
+		s.Cursor(func() s.CursorShape {
+			if readBool(enabled)() {
+				return s.CursorPointer
+			}
+			return s.CursorDefault
+		}),
+		s.Hover(s.Background(hoverFace)),
+		s.Pressed(s.Background(pressedFace)),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: hoverDuration, Ease: ui.EaseOut}, Colors: true}),
+	)
 }
 
-func tabStrip(c *ui.Context, label string, selected *int, labels []string, fixedWidth bool, enabled bool, change func()) ui.Element {
-	tabs := ui.SegmentedBase(c, selected, len(labels))
+func tabStrip[E ui.BoolValue](label string, selected *ui.Signal[int], labels []string, fixedWidth bool, enabled E, change func(int)) ui.Element {
+	tabs := ui.SegmentedBase(selected)
 	segmentWidth := float32(58)
 	if !fixedWidth {
 		segmentWidth = 0
 		for _, text := range labels {
-			w, _ := c.MeasureText(0, ui.Span{Text: text, Size: 12})
+			w := ui.ShapeText(text, s.Of(s.FontSize(12)), 0).Width
 			segmentWidth = max(segmentWidth, w+22)
 		}
 	}
-	at := float32(*selected)
-	if !c.Preferences().ReduceMotion {
-		at = tabs.Track.AnimateTo("selected", at, ui.Animation{Duration: switchDuration})
-	}
-	tabs.Track.Label(label).Width(segmentWidth*float32(len(labels)) + 4).Height(30).Padding(2).Radius(controlRadius).
-		Disabled(!enabled).OnChange(change).Background(rail).Draw(func(p *ui.Painter, r ui.Rect) {
-		if !enabled {
+	at := ui.AnimateTo(func() float32 { return float32(selected.Get()) }, ui.Animation{Duration: switchDuration, Ease: ui.EaseOut})
+	tabs.Group.Label(label).Style(
+		s.Width(segmentWidth*float32(len(labels))+4), s.Height(30), s.Padding(2), s.Radius(controlRadius),
+		s.Background(rail),
+	).Disabled(notBool(enabled))
+	enabledNow := false
+	tabs.Group.Draw(func(p *ui.Painter, r ui.Rect) {
+		if !enabledNow {
 			return
 		}
-		capsule := ui.Rect{X: r.X + 2 + at*segmentWidth, Y: r.Y + 2, W: segmentWidth, H: r.H - 4}
+		capsule := ui.Rect{X: r.X + 2 + at.Peek()*segmentWidth, Y: r.Y + 2, W: segmentWidth, H: r.H - 4}
 		p.Fill(capsule, raised, controlRadius-2)
-	}).Children(func() {
+	})
+	ui.Effect(func() {
+		enabledNow = readBool(enabled)()
+		at.Get()
+		tabs.Group.Repaint()
+	})
+	tabs.Group.Children(func() {
 		for i, text := range labels {
-			tab := tabs.Segment(i).Label(text).Width(segmentWidth).Height(26).
-				Radius(controlRadius - 2).FocusRing(true).Disabled(!enabled)
-			active := i == *selected
+			tab := tabs.Segment().Label(text).Style(
+				s.Width(segmentWidth), s.Height(26), s.Radius(controlRadius-2),
+				s.Hover(s.Background(hoverFace.Alpha(.7))),
+			).FocusRing(true).Disabled(notBool(enabled))
+			active := func() bool { return selected.Get() == i }
 			tab.Children(func() {
-				color := muted
-				weight := 400
-				if active {
-					color = accent
-					weight = 600
-				} else if !enabled {
-					color = disabledInk
-				}
-				ui.Text(c, text).FontSize(12).FontWeight(weight).TextColor(color).SingleLine()
+				ui.Text(text).Style(s.Dynamic(func() s.Attr {
+					color, weight := muted, 400
+					switch {
+					case active():
+						color, weight = accent, 600
+					case !readBool(enabled)():
+						color = disabledInk
+					}
+					return s.Of(s.FontSize(12), s.FontWeight(s.Weight(weight)), s.TextColor(color), s.SingleLine(true))
+				}))
 			})
-			if enabled && !active && tab.Hovered() {
-				tab.Background(hoverFace.Alpha(.7))
-			}
 		}
 	})
-	return tabs.Track
+	started := false
+	ui.Watch(selected.Get, func(value, previous int) {
+		if started && value != previous {
+			change(value)
+		}
+		started = true
+	})
+	return tabs.Group
 }

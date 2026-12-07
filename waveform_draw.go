@@ -4,6 +4,7 @@ import (
 	"math"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"silencecut/internal/timeline"
@@ -31,7 +32,7 @@ func (a *app) drawWave(p *ui.Painter, r ui.Rect, item *asset, length int64) {
 	drawTimeRuler(p, r, span)
 	p.Line(body.X, mid, body.X+body.W, mid, 1, border)
 	columns := item.waveformColumns(&item.waveCache, span, int(body.W))
-	drawEnvelope(p, body, columns, item.waveform.Amplitude, func(x float32) ui.Color {
+	drawEnvelope(p, body, columns, item.waveform.Amplitude, func(x float32) s.Color {
 		at := span.Start + int64(float64(x-body.X)/float64(body.W)*float64(length))
 		for first < len(clips) && clips[first].End <= at {
 			first++
@@ -58,7 +59,7 @@ func (a *app) drawWave(p *ui.Painter, r ui.Rect, item *asset, length int64) {
 		if clip.End > span.Start && clip.Start < span.End {
 			left := timeX(body, span, max(clip.Start, span.Start))
 			right := timeX(body, span, min(clip.End, span.End))
-			p.Stroke(ui.Rect{X: left, Y: body.Y, W: right - left, H: body.H}, waveSelection.Alpha(.35), 0, 1)
+			p.Border(ui.Rect{X: left, Y: body.Y, W: right - left, H: body.H}, waveSelection.Alpha(.35), 1, 0)
 		}
 	}
 	if a.waveDrag.kind == waveBoundary && a.waveDrag.moved {
@@ -66,7 +67,7 @@ func (a *app) drawWave(p *ui.Painter, r ui.Rect, item *asset, length int64) {
 		p.Line(x, body.Y, x, body.Y+body.H, 2, waveSelection)
 		labelX := max(r.X+4, min(x+6, r.X+r.W-92))
 		p.Fill(ui.Rect{X: labelX - 3, Y: r.Y + 1, W: 88, H: rulerHeight - 2}, waveBack, 0)
-		p.Text(labelX, r.Y+1, clock(a.waveDrag.end), 11, waveSelection)
+		p.Text(p.ShapeText(clock(a.waveDrag.end), s.Of(s.FontSize(11)), 0), labelX, r.Y+1, waveSelection)
 	}
 	drawPlayhead(p, r, span, a.position, true)
 }
@@ -114,12 +115,12 @@ func drawTimeRuler(p *ui.Painter, r ui.Rect, span timeline.Span) {
 			} else if step >= 100_000 {
 				label = label[:len(label)-2]
 			}
-			p.Text(x+4, r.Y+1, label, 11, muted)
+			p.Text(p.ShapeText(label, s.Of(s.FontSize(11)), 0), x+4, r.Y+1, muted)
 		}
 	}
 }
 
-func drawEnvelope(p *ui.Painter, r ui.Rect, columns []timeline.Peak, amplitude float32, color func(float32) ui.Color) {
+func drawEnvelope(p *ui.Painter, r ui.Rect, columns []timeline.Peak, amplitude float32, color func(float32) s.Color) {
 	if amplitude <= 0 {
 		return
 	}
@@ -164,36 +165,37 @@ func playheadX(r ui.Rect, span timeline.Span, at int64) float32 {
 	return max(r.X+1, min(r.X+r.W-1, timeX(r, span, at)))
 }
 
-func (a *app) overview(c *ui.Context, item *asset, duration int64, allowed bool) {
-	var overviewHandle ui.Handle
-	e := ui.Box(c.Key("overview")).Height(28).Shrink(0).Radius(controlRadius).Background(waveBack).
-		BorderColor(border).BorderWidth(1).Clip().Focusable().FocusRing(true).
-		Role(ui.RoleSlider).ReadOnly(!allowed).Orientation(ui.Horizontal).Label("全局波形").
-		Description("点击定位，拖动窗口浏览").Bind(&overviewHandle)
+func (a *app) overview(item *asset, duration int64, allowed func() bool) {
+	var e ui.Element
+	e = ui.Box().Key("overview").Style(s.Height(28), s.NoShrink(true), s.Radius(controlRadius), s.Background(waveBack), s.BorderColor(border), s.BorderWidth(1), s.Overflow(s.Clip), s.Cursor(a.ui.overviewCursor)).Focusable().FocusRing(true).
+		Role(ui.RoleSlider).ReadOnly(bound(a, func() bool { return a.busy() })).Orientation(ui.Horizontal).Label("全局波形").
+		Description("点击定位，拖动窗口浏览")
 	length := a.detailLength(duration)
-	e.Range(0, float64(duration)/float64(timeline.Second), float64(a.viewStart)/float64(timeline.Second))
+	e.Range(0, float64(duration)/float64(timeline.Second), bound(a, func() float64 { return float64(a.viewStart) / float64(timeline.Second) }))
 	e.Step(float64(max(1, length/4)) / float64(timeline.Second))
-	e.Value("视窗 " + clock(a.viewStart) + " 至 " + clock(a.viewStart+length) + " · 游标 " + clock(a.position))
-	if allowed && !a.overviewDrag.active {
-		pan := func(delta int64) {
-			a.viewStart = max(0, min(duration-length, a.viewStart+delta))
-			a.scheduleRecovery()
-		}
-		e.OnShortcut(0, ui.KeyLeft, func() { pan(-length / 4) })
-		e.OnShortcut(0, ui.KeyRight, func() { pan(length / 4) })
+	e.Value(bound(a, func() string {
+		return "视窗 " + clock(a.viewStart) + " 至 " + clock(a.viewStart+length) + " · 游标 " + clock(a.position)
+	}))
+	pan := func(delta int64) {
+		a.viewStart = max(0, min(duration-length, a.viewStart+delta))
+		a.scheduleRecovery()
+		a.paintTimeline()
 	}
-	x, _, over := e.PointerPosition()
-	w := e.Bounds().W
-	e.HandleInput(func(ev ui.InputEvent) bool {
-		if a.selected != item || ev.Button != 0 {
-			return false
+	e.OnShortcut(0, ui.KeyLeft, func() { pan(-a.detailLength(duration) / 4) })
+	e.OnShortcut(0, ui.KeyRight, func() { pan(a.detailLength(duration) / 4) })
+	e.OnPointer(func(ev ui.PointerEvent) {
+		if a.selected != item {
+			return
 		}
-		w := overviewHandle.Bounds(c).W
+		w := e.Bounds().W
 		length := a.detailLength(duration)
 		switch ev.Kind {
-		case ui.InputPointerDown:
+		case ui.PointerPress:
+			if ev.Button != 0 {
+				return
+			}
 			if a.busy() || w <= 0 || a.waveDrag.kind != waveIdle || a.overviewDrag.active {
-				return false
+				return
 			}
 			a.stopPlayback()
 			at := waveTime(ev.X, w, duration)
@@ -202,36 +204,39 @@ func (a *app) overview(c *ui.Context, item *asset, duration int64, allowed bool)
 				offset = at - a.viewStart
 			}
 			a.overviewDrag = overviewGesture{active: true, x: ev.X, viewStart: a.viewStart, offset: offset}
-			return true
-		case ui.InputPointerMove:
+			a.ui.overviewCursor.Set(s.CursorGrabbing)
+		case ui.PointerMove:
 			if a.overviewDrag.active && !a.busy() && w > 0 {
-				return a.trackOverview(ev.X, waveTime(ev.X, w, duration), duration, length)
+				a.trackOverview(ev.X, waveTime(ev.X, w, duration), duration, length)
+				a.paintTimeline()
 			}
-		case ui.InputPointerUp:
+		case ui.PointerRelease, ui.PointerCancel:
 			if !a.overviewDrag.active {
-				return false
+				return
 			}
-			if ev.Canceled || a.busy() || w <= 0 {
+			if ev.Kind == ui.PointerCancel || ev.Button != 0 || a.busy() || w <= 0 {
 				a.cancelOverview()
 			} else {
 				a.finishOverview(ev.X, w, duration, length)
 			}
-			return true
+			a.ui.overviewCursor.Set(s.CursorCrosshair)
 		}
-		return false
-	})
-	if !allowed && a.overviewDrag.active {
-		a.cancelOverview()
-	} else if allowed && w > 0 && (over || a.overviewDrag.active) && a.waveDrag.kind == waveIdle {
+	}).OnPointerMove(func(x, y float32) {
+		if a.selected != item || a.overviewDrag.active {
+			return
+		}
+		w := e.Bounds().W
 		at := waveTime(x, w, duration)
+		length := a.detailLength(duration)
 		switch {
-		case length < duration && a.overviewDrag.moved:
-			e.Cursor(ui.CursorGrabbing)
 		case length < duration && at >= a.viewStart && at <= a.viewStart+length:
-			e.Cursor(ui.CursorGrab)
+			a.ui.overviewCursor.Set(s.CursorGrab)
 		default:
-			e.Cursor(ui.CursorCrosshair)
+			a.ui.overviewCursor.Set(s.CursorCrosshair)
 		}
+	})
+	if !allowed() && a.overviewDrag.active {
+		a.cancelOverview()
 	}
 	e.Draw(func(p *ui.Painter, r ui.Rect) {
 		span := timeline.Span{End: duration}
@@ -239,9 +244,17 @@ func (a *app) overview(c *ui.Context, item *asset, duration int64, allowed bool)
 		window := ui.Rect{X: left, Y: r.Y + 1, W: right - left, H: r.H - 2}
 		p.Fill(window, overviewWindow, 2)
 		columns := item.waveformColumns(&item.overviewCache, span, int(r.W))
-		drawEnvelope(p, r, columns, item.waveform.Amplitude, func(float32) ui.Color { return waveOverview })
+		drawEnvelope(p, r, columns, item.waveform.Amplitude, func(float32) s.Color { return waveOverview })
 		drawPlayhead(p, r, span, a.position, false)
-		p.Stroke(window, waveSelection, 2, 1)
+		p.Border(window, waveSelection, 1, 2)
+	})
+	ui.Effect(func() {
+		a.ui.position.Get()
+		a.ui.viewStart.Get()
+		a.ui.viewLength.Get()
+		if e.Valid() {
+			e.Repaint()
+		}
 	})
 }
 
@@ -255,6 +268,7 @@ func (a *app) trackOverview(x float32, at, duration, length int64) bool {
 	}
 	if drag.moved {
 		a.viewStart = max(0, min(duration-length, at-drag.offset))
+		a.paintTimeline()
 	}
 	return drag.moved
 }
@@ -269,10 +283,13 @@ func (a *app) finishOverview(x, w float32, duration, length int64) {
 	}
 	a.overviewDrag = overviewGesture{}
 	a.scheduleRecovery()
+	a.paintTimeline()
 }
 
 func (a *app) cancelOverview() {
 	a.viewStart = a.overviewDrag.viewStart
 	a.overviewDrag = overviewGesture{}
 	a.scheduleRecovery()
+	a.ui.overviewCursor.Set(s.CursorCrosshair)
+	a.paintTimeline()
 }

@@ -130,15 +130,17 @@ func TestProjectSavingBlocksEditsAndClose(t *testing.T) {
 func TestOpeningProjectClearsPreviewAndValidationState(t *testing.T) {
 	state := &app{
 		opts: defaultFilterOptions(), previewState: previewState{previewAudioOnly: true},
-		jobState: jobState{validateSettings: true, settingsOpen: true},
+		jobState: jobState{validateSettings: true},
 	}
+	state.ensureUI()
+	state.ui.settingsOpen.Set(true)
 	state.loadProject(projectDocument{
 		Version: projectVersion, Preset: "中等", Level: "-40", Before: "0.10", After: "0.10", Selected: -1,
 	}, "", "", false)
 	if state.previewAudioOnly || state.validateSettings {
 		t.Fatalf("new project inherited transient state: audioOnly=%t validate=%t", state.previewAudioOnly, state.validateSettings)
 	}
-	if state.settingsOpen {
+	if state.ui.settingsOpen.Peek() {
 		t.Fatal("new project kept the previous settings popover open")
 	}
 }
