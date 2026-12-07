@@ -126,6 +126,7 @@ jobs:
           codesign --verify --strict --deep "$app"
           fixture="$RUNNER_TEMP/silencecut-install-fixture"
           mkdir -p "$fixture"
+          cp scripts/fixtures/smoke.mp4 "$fixture/smoke.mp4"
           python3 - "$fixture" <<'PY'
           import json, math, os, struct, sys
           root = sys.argv[1]
@@ -144,17 +145,30 @@ jobs:
           ]
           project = {
               'version': 2,
-              'assets': [{
-                  'path': 'smoke.wav',
-                  'media': {'Duration': 2000000, 'Rate': rate, 'Channels': 1, 'Video': False,
-                            'Width': 0, 'Height': 0, 'AudioTrack': 0, 'AudioTrackID': 0,
-                            'AudioDefault': False},
-                  'automatic_threshold': -40,
-                  'settings': {'Threshold': -40, 'Before': 0, 'After': 0, 'OnlyEnds': False,
-                               'MinPause': 0, 'BreathMargin': 0},
-                  'filtered': clips,
-                  'clips': clips,
-              }],
+              'assets': [
+                  {
+                      'path': 'smoke.wav',
+                      'media': {'Duration': 2000000, 'Rate': rate, 'Channels': 1, 'Video': False,
+                                'Width': 0, 'Height': 0, 'AudioTrack': 0, 'AudioTrackID': 0,
+                                'AudioDefault': False},
+                      'automatic_threshold': -40,
+                      'settings': {'Threshold': -40, 'Before': 0, 'After': 0, 'OnlyEnds': False,
+                                   'MinPause': 0, 'BreathMargin': 0},
+                      'filtered': clips,
+                      'clips': clips,
+                  },
+                  {
+                      'path': 'smoke.mp4',
+                      'media': {'Duration': 2000000, 'Rate': rate, 'Channels': 1, 'Video': True,
+                                'Width': 160, 'Height': 120, 'AudioTrack': 1, 'AudioTrackID': 2,
+                                'AudioDefault': False},
+                      'automatic_threshold': -40,
+                      'settings': {'Threshold': -40, 'Before': 0, 'After': 0, 'OnlyEnds': False,
+                                   'MinPause': 0, 'BreathMargin': 0},
+                      'filtered': clips,
+                      'clips': clips,
+                  },
+              ],
               'preset': '中等', 'level': '-40', 'before': '0.10', 'after': '0.10',
               'only_ends': False, 'original_preview': False, 'selected': 0,
               'position': 0, 'view_start': 0, 'view_length': 2000000,
@@ -165,6 +179,7 @@ jobs:
           env -i HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" PATH=/usr/bin:/bin \
             "$app/Contents/MacOS/SilenceCut" --install-smoke "$fixture/smoke.silencecut" "$fixture/output"
           test -s "$fixture/output/smoke.wav"
+          test -s "$fixture/output/smoke.mp4"
           env -i HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" PATH=/usr/bin:/bin "$app/Contents/MacOS/SilenceCut" "$fixture/smoke.silencecut" &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT

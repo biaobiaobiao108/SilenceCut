@@ -76,26 +76,42 @@ try {
     [BitConverter]::GetBytes([uint32]$data.Length).CopyTo($wav, 40)
     $data.CopyTo($wav, 44)
     [IO.File]::WriteAllBytes((Join-Path $fixture 'smoke.wav'), $wav)
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'fixtures\smoke.mp4') -Destination (Join-Path $fixture 'smoke.mp4')
     $clips = @(
         @{ Start = 0; End = 800000; Keep = $true },
         @{ Start = 800000; End = 1200000; Keep = $false },
         @{ Start = 1200000; End = 2000000; Keep = $true }
     )
-    $project = @{
-        version = 2
-        assets = @(@{
+    $settings = @{
+        Threshold = -40; Before = 0; After = 0; OnlyEnds = $false; MinPause = 0; BreathMargin = 0
+    }
+    $assets = @(
+        @{
             path = 'smoke.wav'
             media = @{
                 Duration = 2000000; Rate = 48000; Channels = 1; Video = $false
                 Width = 0; Height = 0; AudioTrack = 0; AudioTrackID = 0; AudioDefault = $false
             }
             automatic_threshold = -40
-            settings = @{
-                Threshold = -40; Before = 0; After = 0; OnlyEnds = $false; MinPause = 0; BreathMargin = 0
-            }
+            settings = $settings
             filtered = $clips
             clips = $clips
-        })
+        },
+        @{
+            path = 'smoke.mp4'
+            media = @{
+                Duration = 2000000; Rate = 48000; Channels = 1; Video = $true
+                Width = 160; Height = 120; AudioTrack = 1; AudioTrackID = 2; AudioDefault = $false
+            }
+            automatic_threshold = -40
+            settings = $settings
+            filtered = $clips
+            clips = $clips
+        }
+    )
+    $project = @{
+        version = 2
+        assets = $assets
         preset = '中等'
         level = '-40'
         before = '0.10'
@@ -116,9 +132,11 @@ try {
     if ($smoke.ExitCode -ne 0) {
         throw "Installed application media smoke test returned $($smoke.ExitCode)"
     }
-    $exported = Join-Path $output 'smoke.wav'
-    if (!(Test-Path -LiteralPath $exported -PathType Leaf) -or (Get-Item -LiteralPath $exported).Length -le 44) {
-        throw 'Installed application did not export a readable smoke-test file.'
+    foreach ($name in @('smoke.wav', 'smoke.mp4')) {
+        $exported = Join-Path $output $name
+        if (!(Test-Path -LiteralPath $exported -PathType Leaf) -or (Get-Item -LiteralPath $exported).Length -le 44) {
+            throw "Installed application did not export a readable smoke-test file: $name"
+        }
     }
 
     $previousPath = $env:PATH

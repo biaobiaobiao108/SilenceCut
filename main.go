@@ -176,10 +176,18 @@ func main() {
 	}
 	defer instance.Close()
 
+	cacheRoot, err := os.UserCacheDir()
+	if err != nil {
+		log.Fatal(err)
+	}
+	analysisCache := newAnalysisCache(filepath.Join(cacheRoot, "SilenceCut", "WaveformCache"))
+	if err := analysisCache.prune(); err != nil {
+		log.Printf("无法清理波形缓存: %v", err)
+	}
 	opts := defaultFilterOptions()
 	state := &app{
 		opts: opts, projectState: projectState{savedOpts: opts},
-		analysisCache: newAnalysisCache(filepath.Join(config, "WaveformCache")),
+		analysisCache: analysisCache,
 	}
 	recovery, previous, recoveryErr := openRecoveryAt(filepath.Join(config, "Recovery"))
 	state.recovery = recovery

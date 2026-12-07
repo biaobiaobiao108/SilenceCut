@@ -36,7 +36,6 @@ type uiSignals struct {
 	recoveryTimer   func()
 	noticeTimer     func()
 	wavePanTimer    func()
-	syncing         bool
 }
 
 func (a *app) ensureUI() {
@@ -91,11 +90,6 @@ func (a *app) touch() {
 }
 
 func (a *app) syncUISignals() {
-	if a.ui.syncing {
-		return
-	}
-	a.ui.syncing = true
-	defer func() { a.ui.syncing = false }()
 	a.ui.preset.Set(max(0, indexPreset(a.opts.preset)))
 	a.ui.ends.Set(a.opts.ends)
 	a.ui.level.Set(a.opts.level)
@@ -185,22 +179,6 @@ func readBool[T ui.BoolValue](v T) func() bool {
 func notBool[T ui.BoolValue](v T) func() bool {
 	read := readBool(v)
 	return func() bool { return !read() }
-}
-
-func (a *app) syncSettingsSignals() {
-	a.ui.syncing = true
-	defer func() { a.ui.syncing = false }()
-	a.opts.preset = presets[max(0, min(a.ui.preset.Peek(), len(presets)-1))]
-	a.opts.ends = a.ui.ends.Peek()
-	a.opts.level = a.ui.level.Peek()
-	a.opts.before = a.ui.before.Peek()
-	a.opts.after = a.ui.after.Peek()
-}
-
-func (a *app) setSettingsOpen(open bool) {
-	a.ensureUI()
-	a.ui.settingsOpen.Set(open)
-	a.touch()
 }
 
 func (a *app) clearRefilter() {

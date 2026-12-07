@@ -179,7 +179,8 @@ CutOutput *cut_create(CutInput *in, const char *path, int64_t duration, int *err
         *err = av_opt_set_int(out->format->priv_data, "movie_timescale", AV_TIME_BASE, 0);
         if (*err < 0) goto fail;
     } else {
-        av_opt_set(out->format->priv_data, "rf64", "auto", 0);
+        *err = av_opt_set(out->format->priv_data, "rf64", "auto", 0);
+        if (*err < 0) goto fail;
     }
     out->format->interrupt_callback = in->format->interrupt_callback;
     if ((*err = avio_open2(&out->format->pb, path, AVIO_FLAG_WRITE,

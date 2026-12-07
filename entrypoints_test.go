@@ -151,6 +151,42 @@ func TestCommandPaletteKeepsSizeWhileSearching(t *testing.T) {
 	}
 }
 
+func TestCommandPaletteMatcherMatchesMyGoRows(t *testing.T) {
+	item := &asset{name: "口播.wav", info: media.Info{Duration: 5 * timeline.Second}}
+	a := &app{opts: defaultFilterOptions(), assets: []*asset{item}, selected: item}
+	view := ui.NewTester(a.view, 930, 690)
+	view.Key(commandPaletteModifier(), ui.KeySlash)
+	for _, tc := range []struct {
+		query string
+		match bool
+	}{
+		{"", true},
+		{"   ", true},
+		{"project", true},
+		{"导出", true},
+		{"当前 素材", true},
+		{"原始 试听", true},
+		{"zzzz", false},
+	} {
+		a.commands.Query.Set(tc.query)
+		view.Frame()
+		rows, noMatch := 0, false
+		for _, node := range view.AccessAll() {
+			if node.Role != ui.RoleListItem || node.Offscreen {
+				continue
+			}
+			if node.Name == "没有匹配的命令" {
+				noMatch = true
+				continue
+			}
+			rows++
+		}
+		if (rows > 0) != tc.match || noMatch == tc.match {
+			t.Fatalf("query %q: MyGo rows=%d, no-match=%t, expected match=%t", tc.query, rows, noMatch, tc.match)
+		}
+	}
+}
+
 func TestTransientStatusExpiresWithoutClearingNewErrors(t *testing.T) {
 	a := &app{}
 	a.notice("已保存项目 · 示例.silencecut")

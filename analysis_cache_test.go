@@ -70,6 +70,51 @@ func TestAnalysisCacheIgnoresCorruptEntry(t *testing.T) {
 	}
 }
 
+func TestAnalysisCacheTrimsOldEntriesAndTemporaryFiles(t *testing.T) {
+	dir := t.TempDir()
+	cache := newAnalysisCache(dir)
+	now := time.Now()
+	for i, name := range []string{"oldest.scw", "old.scw", "new.scw", "newest.scw"} {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, make([]byte, 40), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		modified := now.Add(time.Duration(i-4) * time.Hour)
+		if err := os.Chtimes(path, modified, modified); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stale := filepath.Join(dir, ".waveform-stale")
+	fresh := filepath.Join(dir, ".waveform-fresh")
+	for _, path := range []string{stale, fresh} {
+		if err := os.WriteFile(path, make([]byte, 8), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chtimes(stale, now.Add(-3*time.Hour), now.Add(-3*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.trim(100, 2*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"oldest.scw", "old.scw"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s was not removed: %v", name, err)
+		}
+	}
+	for _, name := range []string{"new.scw", "newest.scw"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Fatalf("%s was removed: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("stale temporary file was not removed: %v", err)
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Fatalf("fresh temporary file was removed: %v", err)
+	}
+}
+
 func TestProjectSourceUsesWaveformCache(t *testing.T) {
 	source := selectionExportFixture(t)
 	info, _, err := media.Waveform(t.Context(), source, func(float64) {})

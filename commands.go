@@ -93,7 +93,8 @@ func (a *app) commandPalette() {
 }
 
 // paletteItems keeps the no-results message inside the fixed-height list.
-// MyGo otherwise draws it below the list and grows the dialog.
+// MyGo otherwise draws it below the list and grows the dialog. The regression
+// test compares this matcher with the rows MyGo actually shows.
 func (a *app) paletteItems() []command.Item {
 	actions := a.paletteActions()
 	items := make([]command.Item, len(actions))

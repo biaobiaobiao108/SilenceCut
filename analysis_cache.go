@@ -14,7 +14,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"silencecut/internal/media"
@@ -27,10 +29,14 @@ const (
 	// Keep corrupt cache files from triggering unbounded allocation.
 	maxAnalysisCachePeaks = 16 * 1024 * 1024
 	maxAnalysisCacheFile  = int64(maxAnalysisCachePeaks*4 + 1<<20 + sha256.Size)
+	analysisCacheLimit    = int64(512 << 20)
+	analysisCacheTempAge  = 24 * time.Hour
 )
 
 type analysisCache struct {
-	dir string
+	dir   string
+	limit int64
+	mu    sync.Mutex
 }
 
 type analysisCacheHeader struct {
@@ -51,7 +57,7 @@ func newAnalysisCache(dir string) *analysisCache {
 	if dir == "" {
 		return nil
 	}
-	return &analysisCache{dir: dir}
+	return &analysisCache{dir: dir, limit: analysisCacheLimit}
 }
 
 func (c *analysisCache) waveform(ctx context.Context, path string, file os.FileInfo, progress media.Progress, audio media.AudioChoice) (media.Info, []timeline.Peak, error) {
@@ -192,7 +198,86 @@ func (c *analysisCache) store(path string, source sourceStamp, audio media.Audio
 	if err := os.Rename(temp, c.file(path)); err != nil {
 		return fmt.Errorf("发布波形缓存: %w", err)
 	}
+	if err := c.prune(); err != nil {
+		log.Printf("无法清理波形缓存: %v", err)
+	}
 	return nil
+}
+
+func (c *analysisCache) prune() error {
+	if c == nil {
+		return nil
+	}
+	return c.trim(c.limit, analysisCacheTempAge)
+}
+
+func (c *analysisCache) trim(limit int64, tempAge time.Duration) error {
+	if c == nil {
+		return nil
+	}
+	if limit <= 0 {
+		return errors.New("波形缓存上限无效")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entries, err := os.ReadDir(c.dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	type cacheFile struct {
+		path     string
+		size     int64
+		modified time.Time
+	}
+	var files []cacheFile
+	var total int64
+	var errs []error
+	now := time.Now()
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		path := filepath.Join(c.dir, entry.Name())
+		if strings.HasPrefix(entry.Name(), ".waveform-") {
+			if now.Sub(info.ModTime()) > tempAge {
+				if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+					errs = append(errs, err)
+				}
+			}
+			continue
+		}
+		if !strings.EqualFold(filepath.Ext(entry.Name()), ".scw") {
+			continue
+		}
+		files = append(files, cacheFile{path: path, size: info.Size(), modified: info.ModTime()})
+		total += info.Size()
+	}
+	if total > limit {
+		slices.SortFunc(files, func(a, b cacheFile) int {
+			return a.modified.Compare(b.modified)
+		})
+		for _, file := range files {
+			if total <= limit {
+				break
+			}
+			if err := os.Remove(file.path); err != nil {
+				if !errors.Is(err, os.ErrNotExist) {
+					errs = append(errs, err)
+				}
+				continue
+			}
+			total -= file.size
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (c *analysisCache) file(path string) string {

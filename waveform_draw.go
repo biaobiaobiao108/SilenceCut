@@ -166,8 +166,7 @@ func playheadX(r ui.Rect, span timeline.Span, at int64) float32 {
 }
 
 func (a *app) overview(item *asset, duration int64, allowed func() bool) {
-	var e ui.Element
-	e = ui.Box().Key("overview").Style(s.Height(28), s.NoShrink(true), s.Radius(controlRadius), s.Background(waveBack), s.BorderColor(border), s.BorderWidth(1), s.Overflow(s.Clip), s.Cursor(a.ui.overviewCursor)).Focusable().FocusRing(true).
+	e := ui.Box().Key("overview").Style(s.Height(28), s.NoShrink(true), s.Radius(controlRadius), s.Background(waveBack), s.BorderColor(border), s.BorderWidth(1), s.Overflow(s.Clip), s.Cursor(a.ui.overviewCursor)).Focusable().FocusRing(true).
 		Role(ui.RoleSlider).ReadOnly(bound(a, func() bool { return a.busy() })).Orientation(ui.Horizontal).Label("全局波形").
 		Description("点击定位，拖动窗口浏览")
 	length := a.detailLength(duration)
