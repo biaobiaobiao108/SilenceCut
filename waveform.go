@@ -216,7 +216,7 @@ func (a *app) timeline() {
 					}
 					return "播放"
 				}, bound(a, a.previewPlayable), a.togglePlay).Style(s.Width(38)).Children(func() {
-					glyph := ui.Icon(func() *ui.SVG {
+					ui.Icon(func() *ui.SVG {
 						if playing() {
 							return iconPause
 						}
@@ -224,10 +224,7 @@ func (a *app) timeline() {
 					}).Style(s.Width(19), s.Height(19), s.TextColor(func() s.Color {
 						a.ui.rev.Get()
 						return actionColor(a.previewPlayable(), true)
-					}))
-					if !ui.Current().Preferences().ReduceMotion {
-						glyph.ContentTransition(ui.ContentTransition{Animation: ui.Animation{Duration: switchDuration}})
-					}
+					})).ContentTransition(ui.ContentTransition{Animation: switchAnimation})
 				})
 				iconButton(iconStop, "停止", bound(a, a.previewControlsReady), false, a.stopPreviewAndRewind).Description("停止并回到开头")
 			})
@@ -270,18 +267,28 @@ func (a *app) timeline() {
 							return 1
 						}
 						return 0
-					}))
+					}), ui.Animate(opacityMotion))
 					_ = video
 				}
 				ui.Show(bound(a, func() bool {
 					return pending == nil && (a.video == nil || !a.video.Ready())
 				}), func() {
-					ui.Column().Key("video-feedback").Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0), s.Background(screen.Alpha(.72)), s.Align(s.Center), s.Justify(s.Center)).Children(func() { a.previewFeedback(item) })
+					ui.Column().Key("video-feedback").Style(
+						s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
+						s.Background(screen.Alpha(.72)), s.Align(s.Center), s.Justify(s.Center),
+						s.Enter(s.Opacity(0)), s.Exit(s.Opacity(0)),
+						ui.Animate(presenceMotion),
+					).Children(func() { a.previewFeedback(item) })
 				})
 			})
 		})
 		ui.Show(bound(a, func() bool { return duration == 0 }), func() {
-			placeholder := ui.Column().Key("wave").Style(s.Grow(1), s.MinHeight(112), s.Radius(surfaceRadius), s.Background(waveBack), s.BorderColor(border), s.BorderWidth(1), s.Overflow(s.Clip), s.Align(s.Center), s.Justify(s.Center)).
+			placeholder := ui.Column().Key("wave").Style(
+				s.Grow(1), s.MinHeight(112), s.Radius(surfaceRadius), s.Background(waveBack), s.BorderColor(border), s.BorderWidth(1),
+				s.Overflow(s.Clip), s.Align(s.Center), s.Justify(s.Center),
+				s.Enter(s.Opacity(0)), s.Exit(s.Opacity(0)),
+				ui.Animate(&ui.Transition{Animation: switchAnimation, Opacity: true, ExitDuration: closeDuration, ExitEase: ui.EaseIn}),
+			).
 				Label(bound(a, func() string {
 					if item.pendingWave != nil {
 						return "正在分析的音频波形"
@@ -359,7 +366,12 @@ func (a *app) invertAtPlayhead() {
 func (a *app) wave(item *asset, duration int64) {
 	var e ui.Element
 	var canvas ui.Element
-	e = ui.Box().Key("wave").Style(s.Grow(1), s.MinHeight(112), s.Radius(surfaceRadius), s.Background(waveBack), s.BorderColor(border), s.BorderWidth(1), s.Overflow(s.Clip), s.Cursor(a.ui.waveCursor)).
+	e = ui.Box().Key("wave").Style(
+		s.Grow(1), s.MinHeight(112), s.Radius(surfaceRadius), s.Background(waveBack), s.BorderColor(border), s.BorderWidth(1),
+		s.Overflow(s.Clip), s.Cursor(a.ui.waveCursor),
+		s.Enter(s.Opacity(0)), s.Exit(s.Opacity(0)),
+		ui.Animate(&ui.Transition{Animation: switchAnimation, Opacity: true, ExitDuration: closeDuration, ExitEase: ui.EaseIn}),
+	).
 		Role(ui.RoleSlider).Focusable().FocusRing(true).ReadOnly(bound(a, func() bool { return a.busy() || duration <= 0 })).Orientation(ui.Horizontal).
 		Range(0, float64(duration)/float64(timeline.Second), bound(a, func() float64 { return float64(a.position) / float64(timeline.Second) })).Step(.1).
 		Label("音频波形和播放位置").
@@ -451,7 +463,12 @@ func (a *app) wave(item *asset, duration int64) {
 			a.drawWave(p, r, item, a.detailLength(duration))
 		})
 		ui.Show(bound(a, func() bool { return (!item.info.Video || a.previewAudioOnly) && a.previewIssue != "" }), func() {
-			ui.Box().Key("audio-preview-feedback").Style(s.Position(s.Absolute), s.Right(8), s.Bottom(8), s.Radius(controlRadius), s.Padding(6, 8), s.MaxWidth(func() float32 { return max(0, e.Bounds().W-16) }), s.Background(rail)).Children(func() { a.previewFeedback(item) })
+			ui.Box().Key("audio-preview-feedback").Style(
+				s.Position(s.Absolute), s.Right(8), s.Bottom(8), s.Radius(controlRadius), s.Padding(6, 8),
+				s.MaxWidth(func() float32 { return max(0, e.Bounds().W-16) }), s.Background(rail),
+				s.Enter(s.Opacity(0), s.Y(2)), s.Exit(s.Opacity(0), s.Y(2)),
+				ui.Animate(presenceTransition()),
+			).Children(func() { a.previewFeedback(item) })
 		})
 	})
 	ui.Effect(func() {

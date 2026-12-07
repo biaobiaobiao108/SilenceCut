@@ -1480,6 +1480,96 @@ func TestExportSplitButtonClicksCurrent(t *testing.T) {
 	}
 }
 
+func TestActionPressUsesSpring(t *testing.T) {
+	for _, reduced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reduce=%t", reduced), func(t *testing.T) {
+			view := ui.NewTesterWith(func() {
+				ui.Box().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+					primaryAction("选择音视频…", true, func() {})
+				})
+			}, 240, 100, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: reduced}})
+			rest, ok := view.Find("选择音视频…")
+			if !ok {
+				t.Fatal("action is missing")
+			}
+			center := rest.Center()
+			view.PressButton(center, 0, 1)
+			view.Advance(40 * time.Millisecond)
+			pressed, _ := view.Find("选择音视频…")
+			if pressed.W >= rest.W || pressed.H >= rest.H {
+				t.Fatalf("pressed action did not compress: rest=%+v pressed=%+v", rest, pressed)
+			}
+			view.ReleaseButton(center, 0)
+			view.Advance(500 * time.Millisecond)
+			settled, _ := view.Find("选择音视频…")
+			if math.Abs(float64(settled.W-rest.W)) > .1 || math.Abs(float64(settled.H-rest.H)) > .1 {
+				t.Fatalf("released action did not return: rest=%+v settled=%+v", rest, settled)
+			}
+		})
+	}
+}
+
+func TestAssetRowsAnimateWithKeyedList(t *testing.T) {
+	first := &asset{path: "first.wav", name: "第一段.wav"}
+	second := &asset{path: "second.wav", name: "第二段.wav"}
+	a := &app{assets: []*asset{first}, selected: first, opts: filterOptions{preset: "中等"}}
+	view := ui.NewTester(a.view, 1180, 790)
+	firstRow, ok := view.Find(first.name)
+	if !ok {
+		t.Fatal("first asset row is missing")
+	}
+
+	a.assets = append(a.assets, second)
+	a.assetsChanged()
+	a.touch()
+	view.Frame()
+	if !view.Animating() {
+		t.Fatal("an inserted asset row does not animate")
+	}
+	if _, ok := view.Find(second.name); !ok {
+		t.Fatal("an inserted asset row is missing")
+	}
+	view.Advance(500 * time.Millisecond)
+	secondRow, ok := view.Find(second.name)
+	if !ok || secondRow.Y != firstRow.Y+firstRow.H+2 {
+		t.Fatalf("settled asset rows are misaligned: first=%+v second=%+v", firstRow, secondRow)
+	}
+
+	a.selectAsset(second)
+	view.Frame()
+	a.assets = []*asset{second}
+	a.assetsChanged()
+	a.touch()
+	view.Frame()
+	view.Advance(500 * time.Millisecond)
+	if _, ok := view.Find(first.name); ok {
+		t.Fatal("a removed asset row did not leave")
+	}
+}
+
+func TestFilterSettingsBranchesDoNotOverlap(t *testing.T) {
+	item := &asset{
+		name: "口播.wav", path: "voice.wav",
+		info: media.Info{Duration: 5 * timeline.Second, Rate: 48000, Channels: 1},
+	}
+	a := &app{assets: []*asset{item}, selected: item, opts: defaultFilterOptions()}
+	view := ui.NewTester(a.view, 1180, 790)
+	if err := view.Click("过滤设置"); err != nil {
+		t.Fatal(err)
+	}
+	view.Advance(revealDuration + time.Millisecond)
+	if err := view.Click("自定义"); err != nil {
+		t.Fatal(err)
+	}
+	view.Frame()
+	if view.HasText("最短停顿") {
+		t.Fatal("the preset summary stayed visible over the custom fields")
+	}
+	if !view.HasText("静音阈值 (dB)") {
+		t.Fatal("the custom fields did not appear")
+	}
+}
+
 func TestUISignalsStayTracked(t *testing.T) {
 	item := &asset{
 		name: "口播.wav", info: media.Info{Duration: 5 * timeline.Second, Rate: 48000, Channels: 1},

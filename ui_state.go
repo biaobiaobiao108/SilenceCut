@@ -2,6 +2,7 @@ package main
 
 import (
 	"math"
+	"slices"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -27,7 +28,7 @@ type uiSignals struct {
 	selection       *ui.Signal[timeline.Span]
 	viewStart       *ui.Signal[int64]
 	viewLength      *ui.Signal[int64]
-	assetsRev       *ui.Signal[uint64]
+	assets          *ui.Signal[[]*asset]
 	selectedRev     *ui.Signal[uint64]
 	dragActive      *ui.Signal[bool]
 	waveCursor      *ui.Signal[s.CursorShape]
@@ -55,7 +56,7 @@ func (a *app) ensureUI() {
 		a.ui.selection = ui.NewSignal(timeline.Span{})
 		a.ui.viewStart = ui.NewSignal(int64(0))
 		a.ui.viewLength = ui.NewSignal(int64(0))
-		a.ui.assetsRev = ui.NewSignal(uint64(0))
+		a.ui.assets = ui.NewSignalFunc(slices.Clone(a.assets), slices.Equal)
 		a.ui.selectedRev = ui.NewSignal(uint64(0))
 		a.ui.dragActive = ui.NewSignal(false)
 		a.ui.waveCursor = ui.NewSignal(s.CursorCrosshair)
@@ -118,7 +119,7 @@ func (a *app) paintTimeline() {
 
 func (a *app) assetsChanged() {
 	a.ensureUI()
-	a.ui.assetsRev.Update(func(v uint64) uint64 { return v + 1 })
+	a.ui.assets.Set(slices.Clone(a.assets))
 }
 
 func (a *app) selectionChanged() {

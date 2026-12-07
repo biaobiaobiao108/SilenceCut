@@ -48,6 +48,7 @@ func iconButton[E ui.BoolValue, P ui.BoolValue](icon *ui.SVG, label string, enab
 			s.TextColor(func() s.Color {
 				return actionColor(readBool(enabled)(), readBool(primary)())
 			}),
+			ui.Animate(colorMotion),
 		)
 	})
 	return button
@@ -96,6 +97,7 @@ func exportAction[C ui.BoolValue, A ui.BoolValue](currentEnabled C, allEnabled A
 			return border
 		}),
 		s.BorderWidth(1),
+		ui.Animate(colorMotion),
 	).Disabled(func() bool { return !readBool(currentEnabled)() && !readBool(allEnabled)() })
 	button := split.Button.Label("导出当前素材").Style(s.Padding(0, 12), s.Gap(6)).Disabled(notBool(currentEnabled))
 	button.OnClick(current)
@@ -104,6 +106,7 @@ func exportAction[C ui.BoolValue, A ui.BoolValue](currentEnabled C, allEnabled A
 			s.Width(18),
 			s.Height(18),
 			s.TextColor(func() s.Color { return exportInk(readBool(currentEnabled)()) }),
+			ui.Animate(colorMotion),
 		)
 		ui.Text("导出").Style(s.FontSize(13), s.FontWeight(600), s.SingleLine(true))
 	})
@@ -124,12 +127,9 @@ func styleExportSegment[E ui.BoolValue](button ui.Element, enabled E) {
 			return s.CursorDefault
 		}),
 		s.Hover(s.Background(accent.Alpha(.10))),
-		s.Pressed(s.Background(accent.Alpha(.18))),
+		s.Pressed(s.Background(accent.Alpha(.18)), s.Scale(.97)),
 		s.TextColor(func() s.Color { return exportInk(readBool(enabled)()) }),
-		ui.Animate(&ui.Transition{
-			Animation: ui.Animation{Duration: hoverDuration, Ease: ui.EaseOut},
-			Colors:    true,
-		}),
+		ui.Animate(actionTransition()),
 	)
 }
 
@@ -162,8 +162,8 @@ func primaryAction[E ui.BoolValue](label string, enabled E, action func()) ui.El
 			return disabledInk
 		}),
 		s.Hover(s.Background(accentHover)),
-		s.Pressed(s.Background(accentPressed)),
-		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: hoverDuration, Ease: ui.EaseOut}, Colors: true}),
+		s.Pressed(s.Background(accentPressed), s.Scale(.97)),
+		ui.Animate(actionTransition()),
 	).FocusRing(true).Disabled(notBool(enabled)).OnClick(action)
 	button.Children(func() { ui.Text(label).Style(s.FontSize(13), s.FontWeight(600), s.SingleLine(true)) })
 	return button
@@ -178,8 +178,8 @@ func actionFace[E ui.BoolValue](e ui.Element, enabled E) {
 			return s.CursorDefault
 		}),
 		s.Hover(s.Background(hoverFace)),
-		s.Pressed(s.Background(pressedFace)),
-		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: hoverDuration, Ease: ui.EaseOut}, Colors: true}),
+		s.Pressed(s.Background(pressedFace), s.Scale(.97)),
+		ui.Animate(actionTransition()),
 	)
 }
 
@@ -193,11 +193,7 @@ func tabStrip[E ui.BoolValue](label string, selected *ui.Signal[int], labels []s
 			segmentWidth = max(segmentWidth, w+22)
 		}
 	}
-	duration := switchDuration
-	if ui.Current().Preferences().ReduceMotion {
-		duration = 0
-	}
-	at := ui.AnimateTo(func() float32 { return float32(selected.Get()) }, ui.Animation{Duration: duration, Ease: ui.EaseOut})
+	at := ui.AnimateTo(func() float32 { return float32(selected.Get()) }, switchAnimation)
 	gap := float32(controlGap)
 	inset := gap + 1
 	width := segmentWidth*float32(len(labels)) + gap*float32(max(0, len(labels)-1)) + inset*2
@@ -222,7 +218,8 @@ func tabStrip[E ui.BoolValue](label string, selected *ui.Signal[int], labels []s
 		for i, text := range labels {
 			tab := tabs.Segment().Label(text).Style(
 				s.Width(segmentWidth), s.Height(24), s.Radius(controlRadius-inset), s.Align(s.Center), s.Justify(s.Center),
-				s.Hover(s.Background(hoverFace)), s.Pressed(s.Background(pressedFace)),
+				s.Hover(s.Background(hoverFace)), s.Pressed(s.Background(pressedFace), s.Scale(.97)),
+				ui.Animate(actionTransition()),
 			).FocusRing(true).Disabled(notBool(enabled))
 			active := func() bool { return selected.Get() == i }
 			tab.Children(func() {
@@ -235,7 +232,7 @@ func tabStrip[E ui.BoolValue](label string, selected *ui.Signal[int], labels []s
 						color = disabledInk
 					}
 					return s.Of(s.FontSize(12), s.FontWeight(s.Weight(weight)), s.TextColor(color), s.SingleLine(true))
-				}))
+				}), ui.Animate(colorMotion))
 			})
 		}
 	})

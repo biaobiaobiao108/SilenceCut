@@ -29,7 +29,9 @@ const (
 	topBarHeight     = 46
 	hoverDuration    = 100 * time.Millisecond
 	switchDuration   = 160 * time.Millisecond
+	pressDuration    = 180 * time.Millisecond
 	revealDuration   = 180 * time.Millisecond
+	closeDuration    = 120 * time.Millisecond
 	windowBackground = "#161A1C"
 )
 
@@ -66,6 +68,42 @@ var appTheme = func() *ui.Theme {
 	theme.Radius = controlRadius
 	return theme
 }()
+
+var (
+	fadeAnimation   = ui.Animation{Duration: hoverDuration, Ease: ui.EaseOut, NonMotion: true}
+	switchAnimation = ui.Animation{Duration: switchDuration, Ease: ui.EaseOut}
+	pressAnimation  = ui.Animation{Spring: ui.SpringOptions{Duration: pressDuration, Bounce: .08}}
+	revealAnimation = ui.Animation{Duration: revealDuration, Ease: ui.EaseOut}
+	actionMotion    = &ui.Transition{Animation: pressAnimation, Colors: true, Pose: true}
+	colorMotion     = &ui.Transition{Animation: fadeAnimation, Colors: true}
+	opacityMotion   = &ui.Transition{Animation: fadeAnimation, Opacity: true}
+	statusMotion    = &ui.Transition{Animation: switchAnimation, Colors: true, Opacity: true, Pose: true, ExitDuration: closeDuration}
+	presenceMotion  = &ui.Transition{
+		Animation: revealAnimation, Colors: true, Opacity: true, Pose: true,
+		ExitDuration: closeDuration, ExitEase: ui.EaseIn,
+	}
+	layoutMotion = &ui.Transition{
+		Animation: revealAnimation, Colors: true, Opacity: true, Pose: true, Position: true,
+		ExitDuration: closeDuration, ExitEase: ui.EaseIn,
+	}
+	branchMotion = &ui.Transition{Animation: revealAnimation, Colors: true, Opacity: true, Pose: true}
+)
+
+func actionTransition() *ui.Transition {
+	return actionMotion
+}
+
+func presenceTransition() *ui.Transition {
+	return presenceMotion
+}
+
+func layoutTransition() *ui.Transition {
+	return layoutMotion
+}
+
+func branchTransition() *ui.Transition {
+	return branchMotion
+}
 
 func (a *app) view() {
 	a.ensureUI()
@@ -164,8 +202,14 @@ func (a *app) topbar() {
 		).Children(func() {
 			ui.Image(appIcon).Style(s.Width(22), s.Height(22), s.NoShrink(true))
 			ui.Show(bound(a, func() bool { return a.projectDirty }), func() {
-				ui.Spacer()
-				ui.Text("未保存").Style(s.FontSize(11), s.TextColor(subtle), s.NoShrink(true))
+				ui.Row().Style(
+					s.Grow(1), s.MinWidth(0), s.Align(s.Center),
+					s.Enter(s.Opacity(0), s.X(2)), s.Exit(s.Opacity(0), s.X(2)),
+					ui.Animate(presenceTransition()),
+				).Children(func() {
+					ui.Spacer()
+					ui.Text("未保存").Style(s.FontSize(11), s.TextColor(subtle), s.NoShrink(true))
+				})
 			})
 		})
 		ui.Row().Key("topbar-command").Style(
@@ -195,7 +239,10 @@ func (a *app) topbar() {
 					s.Width(settingsWidth), s.Radius(surfaceRadius), s.BorderColor(border), s.BorderWidth(1),
 					s.Padding(railInset), s.Gap(sectionGap), s.Background(surface),
 					s.Enter(s.Y(-4), s.Opacity(0)), s.Exit(s.Y(-4), s.Opacity(0)),
-					ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: revealDuration, Ease: ui.EaseOut}, Position: true, Opacity: true, Flip: true}),
+					ui.Animate(&ui.Transition{
+						Animation: revealAnimation, Colors: true, Opacity: true, Pose: true,
+						ExitDuration: closeDuration, ExitEase: ui.EaseIn, Flip: true,
+					}),
 				).Label("过滤设置").Focusable().AutoFocus()
 				a.controls(panel)
 			}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 4})
@@ -208,8 +255,18 @@ func (a *app) topbar() {
 }
 
 func (a *app) dropOverlay() {
-	ui.Box().Key("drop-overlay").Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0), s.Background(screen.Alpha(.76)), s.ZIndex(2), s.Align(s.Center), s.Justify(s.Center)).PassThrough(true).Children(func() {
-		ui.Column().Style(s.Width(390), s.Padding(26), s.Gap(10), s.Align(s.Center), s.Justify(s.Center), s.Radius(overlayRadius), s.Background(raised), s.BorderColor(accent), s.BorderWidth(1)).PassThrough(true).Children(func() {
+	ui.Box().Key("drop-overlay").Style(
+		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
+		s.Background(screen.Alpha(.76)), s.ZIndex(2), s.Align(s.Center), s.Justify(s.Center),
+		s.Enter(s.Opacity(0)), s.Exit(s.Opacity(0)),
+		ui.Animate(presenceMotion),
+	).PassThrough(true).Children(func() {
+		ui.Column().Style(
+			s.Width(390), s.Padding(26), s.Gap(10), s.Align(s.Center), s.Justify(s.Center),
+			s.Radius(overlayRadius), s.Background(raised), s.BorderColor(accent), s.BorderWidth(1),
+			s.Enter(s.Opacity(0), s.Scale(.98), s.Y(4)), s.Exit(s.Opacity(0), s.Scale(.985), s.Y(2)),
+			ui.Animate(presenceTransition()),
+		).PassThrough(true).Children(func() {
 			ui.Icon(iconAdd).Style(s.Width(28), s.Height(28), s.TextColor(accent))
 			ui.Text("松开以添加音视频").Style(s.FontSize(18), s.FontWeight(600))
 			ui.Text("文件会加入当前工作区").Style(s.FontSize(12), s.TextColor(subtle))
@@ -229,28 +286,37 @@ func (a *app) library() {
 		}
 		return s.Background(rail)
 	}))
-	panel.Draw(func(p *ui.Painter, r ui.Rect) {
-		if a.ui.dragActive.Peek() {
-			p.Border(r, accent, 2, 0)
+	panel.Style(ui.Animate(colorMotion))
+	dragBorder := ui.AnimateColorTo(func() s.Color {
+		if a.ui.dragActive.Get() {
+			return accent
 		}
+		return accent.Alpha(0)
+	}, fadeAnimation)
+	panel.Draw(func(p *ui.Painter, r ui.Rect) {
+		p.Border(r, dragBorder.Peek(), 2, 0)
+	})
+	ui.Effect(func() {
+		dragBorder.Get()
+		panel.Repaint()
 	})
 	panel.Children(func() {
 		ui.Row().Style(s.Height(34), s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Text("素材").Style(s.FontSize(15), s.FontWeight(600))
 			ui.Show(bound(a, func() bool { return len(a.assets) > 0 }), func() {
-				ui.Text(bound(a, func() string { return strconv.Itoa(len(a.assets)) })).Style(s.TextColor(subtle), s.FontSize(11), s.FontFeatures("tnum"))
+				ui.Text(bound(a, func() string { return strconv.Itoa(len(a.assets)) })).
+					Style(s.TextColor(subtle), s.FontSize(11), s.FontFeatures("tnum")).
+					ContentTransition(ui.ContentTransition{Numeric: true, Animation: switchAnimation})
 			})
 			ui.Spacer()
 			iconButton(iconRemove, "从列表移除", bound(a, func() bool { return a.selected != nil && !a.busy() }), false, a.removeSelected)
 			iconButton(iconAdd, "添加音视频…", bound(a, func() bool { return !a.busy() }), true, a.chooseFiles)
 		})
 		ui.ScrollView().Key("assets").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
-			ui.DynamicOn(a.ui.assetsRev.Get, func(uint64) {
-				ui.Column().Style(s.Gap(2)).Children(func() {
-					for _, item := range a.assets {
-						a.assetRow(item)
-					}
-				})
+			ui.Column().Style(s.Gap(2)).Children(func() {
+				ui.For(a.ui.assets, func(item *asset) *asset {
+					return item
+				}, a.assetRow)
 			})
 		})
 	})
@@ -259,9 +325,12 @@ func (a *app) library() {
 func (a *app) assetRow(item *asset) {
 	row := ui.Row().Style(
 		s.Height(52), s.Gap(8), s.Align(s.Center), s.Padding(0, 8), s.Radius(controlRadius), s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(hoverFace)), s.Pressed(s.Background(pressedFace)),
-		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: hoverDuration, Ease: ui.EaseOut}, Colors: true}),
-	).Focusable().FocusRing(true).Label(item.name).Description(item.path).OnClick(func() { a.selectAsset(item) }).
+		s.Hover(s.Background(hoverFace)), s.Pressed(s.Background(pressedFace), s.Scale(.995)),
+		s.Enter(s.Collapse(true), s.Opacity(0), s.Y(4), s.Scale(.99)),
+		s.Exit(s.Collapse(true), s.Opacity(0), s.Y(-3), s.Scale(.995)),
+		ui.Animate(layoutTransition()),
+	).Focusable().FocusRing(true).Label(item.name).Description(bound(a, func() string { return item.path })).
+		OnClick(func() { a.selectAsset(item) }).
 		ContextMenu(a.assetMenu(item))
 	row.Style(s.Background(func() s.Color {
 		a.ui.rev.Get()
@@ -269,42 +338,57 @@ func (a *app) assetRow(item *asset) {
 			return surface
 		}
 		return s.Transparent
-	})).AccessSelected(bound(a, func() bool { return a.selected == item })).Draw(func(p *ui.Painter, r ui.Rect) {
-		if a.selected == item {
-			p.Fill(ui.Rect{X: r.X, Y: r.Y + 10, W: 2, H: r.H - 20}, accent, 1)
-		}
-	})
+	})).AccessSelected(bound(a, func() bool { return a.selected == item }))
 	row.OnShortcut(0, ui.KeyEnter, func() { a.selectAsset(item) })
 	row.Children(func() {
-		glyph := iconAudio
-		if item.info.Video {
-			glyph = iconVideo
-		}
-		ui.Icon(glyph).Style(s.Width(17), s.Height(17), s.NoShrink(true), s.TextColor(subtle))
+		ui.Box().Style(
+			s.Position(s.Absolute), s.Left(0), s.Top(10), s.Width(2), s.Height(32),
+			s.Radius(1), s.Background(accent),
+			s.Opacity(func() float32 {
+				a.ui.rev.Get()
+				if a.selected == item {
+					return 1
+				}
+				return 0
+			}),
+			ui.Animate(opacityMotion),
+		)
+		ui.Icon(func() *ui.SVG {
+			a.ui.rev.Get()
+			if item.info.Video {
+				return iconVideo
+			}
+			return iconAudio
+		}).Style(s.Width(17), s.Height(17), s.NoShrink(true), s.TextColor(subtle)).
+			ContentTransition(ui.ContentTransition{Animation: switchAnimation})
 		ui.Column().Style(s.MinWidth(0), s.Grow(1), s.Gap(3)).Children(func() {
 			ui.Text(item.name).Style(s.SingleLine(true), s.Ellipsis("…"), s.FontSize(13), s.FontWeight(500))
-			ui.Dynamic(func() {
+			ui.DynamicOn(func() [2]string {
 				a.ui.rev.Get()
 				switch {
 				case item.analyzing:
-					ui.Text("正在过滤…").Style(s.FontSize(11), s.TextColor(subtle))
+					return [2]string{"busy", "正在过滤…"}
 				case item.issue != "":
-					ui.Text(item.issue).Style(s.SingleLine(true), s.Ellipsis("…"), s.FontSize(11), s.TextColor(waveRemovedInk))
+					return [2]string{"issue", item.issue}
 				case item.exportIssue != "":
-					ui.Text("导出失败 · "+item.exportIssue).Style(s.SingleLine(true), s.Ellipsis("…"), s.FontSize(11), s.TextColor(waveRemovedInk))
+					return [2]string{"export-issue", "导出失败 · " + item.exportIssue}
 				case item.info.Duration > 0:
-					ui.Text(clock(item.info.Duration)).Style(s.FontFeatures("tnum"), s.FontSize(11), s.TextColor(subtle))
+					return [2]string{"duration", clock(item.info.Duration)}
 				default:
-					ui.Text("待分析").Style(s.FontSize(11), s.TextColor(subtle))
+					return [2]string{"pending", "待分析"}
 				}
+			}, func(status [2]string) {
+				color := subtle
+				if status[0] == "issue" || status[0] == "export-issue" {
+					color = waveRemovedInk
+				}
+				ui.Text(status[1]).Style(
+					s.SingleLine(true), s.Ellipsis("…"), s.FontSize(11), s.TextColor(color), s.FontFeatures("tnum"),
+					s.Enter(s.Opacity(0), s.Y(1)), s.Exit(s.Opacity(0), s.Y(-1)),
+					ui.Animate(statusMotion),
+				)
 			})
 		})
-	})
-	ui.Effect(func() {
-		a.ui.rev.Get()
-		if row.Valid() {
-			row.Repaint()
-		}
 	})
 }
 
@@ -383,32 +467,57 @@ func (a *app) editor() {
 }
 
 func (a *app) previewTrackNotice(item *asset) {
-	ui.Dynamic(func() {
-		a.ui.rev.Get()
-		if item == nil || !item.info.Video || a.previewWarning == "" && !a.previewAudioOnly {
-			return
-		}
-		ui.Row().Key("preview-track-notice").Style(s.Height(26), s.Align(s.Center), s.Gap(8)).Children(func() {
-			message, action := a.previewWarning, "仅试听所选音轨"
-			if a.previewAudioOnly {
-				message, action = "正在仅试听项目所选音轨", "返回视频预览"
-			}
-			ui.Text(message).Style(s.FontSize(12), s.TextColor(muted), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"))
+	visible := bound(a, func() bool {
+		return item != nil && item.info.Video && (a.previewWarning != "" || a.previewAudioOnly)
+	})
+	ui.Show(visible, func() {
+		ui.Row().Key("preview-track-notice").Style(
+			s.Height(26), s.Align(s.Center), s.Gap(8),
+			s.Enter(s.Collapse(true), s.Opacity(0), s.Y(-2)), s.Exit(s.Collapse(true), s.Opacity(0), s.Y(-2)),
+			ui.Animate(layoutTransition()),
+		).Children(func() {
+			message := bound(a, func() string {
+				if a.previewAudioOnly {
+					return "正在仅试听项目所选音轨"
+				}
+				return a.previewWarning
+			})
+			action := bound(a, func() string {
+				if a.previewAudioOnly {
+					return "返回视频预览"
+				}
+				return "仅试听所选音轨"
+			})
+			ui.Text(message).Style(s.FontSize(12), s.TextColor(muted), s.Grow(1), s.SingleLine(true), s.Ellipsis("…")).
+				ContentTransition(ui.ContentTransition{Animation: switchAnimation})
 			textAction(action, bound(a, func() bool { return !a.busy() }), a.togglePreviewAudioOnly)
 		})
 	})
 }
 
 func (a *app) emptyEditor() {
-	ui.Column().Key("empty-workspace").Style(s.Grow(1), s.MinHeight(0), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+	ui.Column().Key("empty-workspace").Style(
+		s.Grow(1), s.MinHeight(0), s.Align(s.Center), s.Justify(s.Center),
+		s.Enter(s.Opacity(0), s.Scale(.995)), s.Exit(s.Opacity(0), s.Scale(.995)),
+		ui.Animate(presenceTransition()),
+	).Children(func() {
 		drop := ui.Column().Style(s.Width(470), s.Padding(24), s.Gap(12), s.Align(s.Center), s.Justify(s.Center), s.Radius(overlayRadius), s.BorderWidth(1), s.Dynamic(func() s.Attr {
 			if a.ui.dragActive.Get() {
 				return s.Of(s.Background(raised), s.BorderColor(accent))
 			}
 			return s.Of(s.Background(surface), s.BorderColor(border))
-		}))
+		}), ui.Animate(colorMotion))
 		drop.Children(func() {
-			ui.Icon(iconAudio).Style(s.Width(32), s.Height(32), s.TextColor(accent))
+			ui.Icon(iconAudio).Style(
+				s.Width(32), s.Height(32), s.TextColor(accent),
+				s.Y(func() float32 {
+					if a.ui.dragActive.Get() {
+						return -2
+					}
+					return 0
+				}),
+				ui.Animate(&ui.Transition{Animation: switchAnimation, Colors: true, Pose: true}),
+			)
 			ui.Text("拖入音视频").Style(s.FontSize(24), s.FontWeight(600))
 			ui.Text("音频和视频会在本机完成过滤与处理").Style(s.FontSize(13), s.TextColor(muted), s.TextAlign(s.Center))
 			primaryAction("选择音视频…", bound(a, func() bool { return !a.busy() }), a.chooseFiles).Style(s.Margin(4, 0, 0, 0))
@@ -453,28 +562,40 @@ func (a *app) controls(panel ui.Element) {
 		})
 		ui.Divider()
 		ui.Show(bound(a, func() bool { return a.opts.preset == "自定义" }), func() {
-			field := func(label, key string, value *ui.Signal[string], issue func() string) {
-				ui.Column().Style(s.Gap(4)).Children(func() {
-					ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
-						ui.Text(label).Style(s.Grow(1), s.FontSize(12), s.TextColor(muted))
-						ui.TextInput(value).Key(key).Style(s.Width(68)).Label(label).Disabled(bound(a, func() bool { return a.busy() })).
-							Invalid(bound(a, func() bool { return a.validateSettings && issue() != "" })).
-							ErrorMessage(ui.Text(bound(a, func() string { return issue() })).Style(s.FontSize(11), s.TextColor(waveRemovedInk))).
-							OnChange(func() {
-								a.opts.level, a.opts.before, a.opts.after = a.ui.level.Peek(), a.ui.before.Peek(), a.ui.after.Peek()
-								a.markProject()
-								a.touch()
-							})
+			ui.Column().Style(
+				s.Gap(sectionGap),
+				s.Enter(s.Opacity(0), s.Y(-2)),
+				ui.Animate(branchTransition()),
+			).Children(func() {
+				field := func(label, key string, value *ui.Signal[string], issue func() string) {
+					ui.Column().Style(s.Gap(4)).Children(func() {
+						ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
+							ui.Text(label).Style(s.Grow(1), s.FontSize(12), s.TextColor(muted))
+							ui.TextInput(value).Key(key).Style(s.Width(68)).Label(label).Disabled(bound(a, func() bool { return a.busy() })).
+								Invalid(bound(a, func() bool { return a.validateSettings && issue() != "" })).
+								ErrorMessage(ui.Text(bound(a, func() string { return issue() })).Style(s.FontSize(11), s.TextColor(waveRemovedInk))).
+								OnChange(func() {
+									a.opts.level, a.opts.before, a.opts.after = a.ui.level.Peek(), a.ui.before.Peek(), a.ui.after.Peek()
+									a.markProject()
+									a.touch()
+								})
+						})
 					})
-				})
-			}
-			field("静音阈值 (dB)", "threshold", a.ui.level, func() string { _, issues := a.opts.custom(); return issues[0] })
-			field("片段前留白 (秒)", "padding-before", a.ui.before, func() string { _, issues := a.opts.custom(); return issues[1] })
-			field("片段后留白 (秒)", "padding-after", a.ui.after, func() string { _, issues := a.opts.custom(); return issues[2] })
+				}
+				field("静音阈值 (dB)", "threshold", a.ui.level, func() string { _, issues := a.opts.custom(); return issues[0] })
+				field("片段前留白 (秒)", "padding-before", a.ui.before, func() string { _, issues := a.opts.custom(); return issues[1] })
+				field("片段后留白 (秒)", "padding-after", a.ui.after, func() string { _, issues := a.opts.custom(); return issues[2] })
+			})
 		}, func() {
-			settings, _ := a.opts.settings(0)
-			settingValue("最短停顿", bound(a, func() string { return fmt.Sprintf("%d 毫秒", settings.MinPause/1000) }))
-			settingValue("前 / 后留白", bound(a, func() string { return fmt.Sprintf("%d / %d 毫秒", settings.Before/1000, settings.After/1000) }))
+			ui.Column().Style(
+				s.Gap(sectionGap),
+				s.Enter(s.Opacity(0), s.Y(-2)),
+				ui.Animate(branchTransition()),
+			).Children(func() {
+				settings, _ := a.opts.settings(0)
+				settingValue("最短停顿", bound(a, func() string { return fmt.Sprintf("%d 毫秒", settings.MinPause/1000) }))
+				settingValue("前 / 后留白", bound(a, func() string { return fmt.Sprintf("%d / %d 毫秒", settings.Before/1000, settings.After/1000) }))
+			})
 		})
 		ui.Divider()
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
@@ -503,8 +624,8 @@ func (a *app) confirmRefilter() {
 		back.Style(s.Background(screen.Alpha(.64)))
 		panel.Style(
 			s.Width(360), s.Padding(24), s.Gap(sectionGap), s.Radius(overlayRadius), s.Background(raised), s.BorderColor(border), s.BorderWidth(1),
-			s.Enter(s.Y(-4), s.Opacity(0)), s.Exit(s.Y(-4), s.Opacity(0)),
-			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: revealDuration, Ease: ui.EaseOut}, Position: true, Opacity: true}),
+			s.Enter(s.Scale(.98), s.Opacity(0)), s.Exit(s.Scale(.985), s.Opacity(0)),
+			ui.Animate(presenceTransition()),
 		).Label("确认重新过滤")
 		ui.Text("重新过滤？").Style(s.FontSize(18), s.FontWeight(600))
 		ui.Textf("重新过滤会覆盖 %d 个素材的手工编辑。", a.refilterCount).Style(s.FontSize(13))
@@ -591,72 +712,88 @@ func (a *app) history(redo bool) {
 	a.touch()
 }
 
+func (a *app) activityVisible() bool {
+	return a.cancel != nil || a.sourceJob || a.projectSaving || a.status != "" ||
+		a.pendingProject != "" || len(a.pendingAssets) > 0 || a.publishedDir != "" ||
+		slices.ContainsFunc(a.assets, func(item *asset) bool { return item.pendingLoad }) ||
+		a.errorCount() > 0
+}
+
 func (a *app) activity() {
-	ui.Dynamic(func() {
-		a.ui.rev.Get()
-		pending := slices.ContainsFunc(a.assets, func(item *asset) bool { return item.pendingLoad })
-		errorCount := a.errorCount()
-		hasLaunch := a.pendingProject != "" || len(a.pendingAssets) > 0
-		if a.cancel == nil && !a.sourceJob && !a.projectSaving && a.status == "" && !hasLaunch && a.publishedDir == "" && !pending && errorCount == 0 {
+	ui.Show(bound(a, a.activityVisible), func() {
+		ui.Column().Key("activity").Style(
+			s.Height(controlHeight), s.NoShrink(true),
+			s.Enter(s.Opacity(0), s.Y(-2)), s.Exit(s.Collapse(true), s.Opacity(0), s.Y(-2)),
+			ui.Animate(layoutTransition()),
+		).Children(func() {
+			ui.Dynamic(func() {
+				a.ui.rev.Get()
+				a.activityContent()
+			})
+		})
+	})
+}
+
+func (a *app) activityContent() {
+	pending := slices.ContainsFunc(a.assets, func(item *asset) bool { return item.pendingLoad })
+	errorCount := a.errorCount()
+	hasLaunch := a.pendingProject != "" || len(a.pendingAssets) > 0
+	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+		if a.cancel != nil {
+			job := "正在" + a.job
+			if a.canceling {
+				job = "正在取消" + a.job
+			}
+			ui.Text(job).Key("job-status").Style(s.FontSize(12)).Role(ui.RoleStatus)
+			ui.ProgressBar(func() float64 { return a.progress }).Style(s.Grow(1))
+			if hasLaunch {
+				ui.Text("已保留系统打开请求").Key("open-notice").Style(s.FontSize(12), s.TextColor(muted)).Role(ui.RoleStatus)
+			}
+			ui.Textf("%.0f%%", a.progress*100).Style(s.FontSize(12), s.TextColor(muted))
+			textAction("取消", !a.canceling, a.cancelJob)
 			return
 		}
-		ui.Row().Key("activity").Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true), s.Height(controlHeight)).Children(func() {
-			if a.cancel != nil {
-				job := "正在" + a.job
-				if a.canceling {
-					job = "正在取消" + a.job
+		if a.projectSaving {
+			ui.Text("正在保存项目").Key("save-status").Style(s.FontSize(12)).Role(ui.RoleStatus)
+			ui.Spacer().Style(s.Grow(1))
+			return
+		}
+		if a.sourceJob {
+			job := "正在读取其余素材"
+			if a.sourceSelected {
+				job = "正在读取项目素材"
+			}
+			ui.Text(job).Key("source-status").Style(s.FontSize(12)).Role(ui.RoleStatus)
+			ui.ProgressBar(func() float64 { return a.sourceProgress }).Style(s.Grow(1))
+			ui.Textf("%.0f%%", a.sourceProgress*100).Style(s.FontSize(12), s.TextColor(muted))
+			textAction("取消", true, a.cancelProjectSources)
+			return
+		}
+		if a.status != "" {
+			ui.Text(a.status).Key("job-status").Style(s.Grow(1), s.FontSize(12), s.TextColor(muted), s.SingleLine(true), s.Ellipsis("…")).Role(ui.RoleStatus)
+		} else {
+			ui.Spacer().Style(s.Grow(1))
+		}
+		if pending {
+			textAction("继续读取素材", bound(a, func() bool { return !a.busy() && !a.sourceJob }), a.resumeProjectSources)
+		}
+		if a.pendingProject != "" {
+			textAction("打开该项目", bound(a, func() bool { return !a.busy() }), a.openPendingProject)
+		}
+		if len(a.pendingAssets) > 0 {
+			textAction("导入已保留素材", bound(a, func() bool { return !a.busy() }), a.addPendingAssets)
+		}
+		if errorCount > 0 {
+			textAction("查看错误详情", bound(a, func() bool { return !a.busy() }), a.showAllAssetErrors)
+		}
+		if a.publishedDir != "" {
+			textAction("打开导出文件夹", true, func() {
+				if err := mygo.Shell.OpenPath(a.publishedDir); err != nil {
+					a.notice(err.Error())
+					a.touch()
 				}
-				ui.Text(job).Key("job-status").Style(s.FontSize(12)).Role(ui.RoleStatus)
-				ui.ProgressBar(func() float64 { return a.progress }).Style(s.Grow(1))
-				if hasLaunch {
-					ui.Text("已保留系统打开请求").Key("open-notice").Style(s.FontSize(12), s.TextColor(muted)).Role(ui.RoleStatus)
-				}
-				ui.Textf("%.0f%%", a.progress*100).Style(s.FontSize(12), s.TextColor(muted))
-				textAction("取消", !a.canceling, a.cancelJob)
-				return
-			}
-			if a.projectSaving {
-				ui.Text("正在保存项目").Key("save-status").Style(s.FontSize(12)).Role(ui.RoleStatus)
-				ui.Spacer().Style(s.Grow(1))
-				return
-			}
-			if a.sourceJob {
-				job := "正在读取其余素材"
-				if a.sourceSelected {
-					job = "正在读取项目素材"
-				}
-				ui.Text(job).Key("source-status").Style(s.FontSize(12)).Role(ui.RoleStatus)
-				ui.ProgressBar(func() float64 { return a.sourceProgress }).Style(s.Grow(1))
-				ui.Textf("%.0f%%", a.sourceProgress*100).Style(s.FontSize(12), s.TextColor(muted))
-				textAction("取消", true, a.cancelProjectSources)
-				return
-			}
-			if a.status != "" {
-				ui.Text(a.status).Key("job-status").Style(s.Grow(1), s.FontSize(12), s.TextColor(muted), s.SingleLine(true), s.Ellipsis("…")).Role(ui.RoleStatus)
-			} else {
-				ui.Spacer().Style(s.Grow(1))
-			}
-			if pending {
-				textAction("继续读取素材", bound(a, func() bool { return !a.busy() && !a.sourceJob }), a.resumeProjectSources)
-			}
-			if a.pendingProject != "" {
-				textAction("打开该项目", bound(a, func() bool { return !a.busy() }), a.openPendingProject)
-			}
-			if len(a.pendingAssets) > 0 {
-				textAction("导入已保留素材", bound(a, func() bool { return !a.busy() }), a.addPendingAssets)
-			}
-			if errorCount > 0 {
-				textAction("查看错误详情", bound(a, func() bool { return !a.busy() }), a.showAllAssetErrors)
-			}
-			if a.publishedDir != "" {
-				textAction("打开导出文件夹", true, func() {
-					if err := mygo.Shell.OpenPath(a.publishedDir); err != nil {
-						a.notice(err.Error())
-						a.touch()
-					}
-				})
-			}
-		})
+			})
+		}
 	})
 }
 
