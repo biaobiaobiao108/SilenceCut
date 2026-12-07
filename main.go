@@ -144,9 +144,10 @@ type app struct {
 	previewState
 	timelineState
 	projectState
-	commands command.State
-	thumbBar previewThumbBar
-	ui       uiSignals
+	analysisCache *analysisCache
+	commands      command.State
+	thumbBar      previewThumbBar
+	ui            uiSignals
 }
 
 func main() {
@@ -176,7 +177,10 @@ func main() {
 	defer instance.Close()
 
 	opts := defaultFilterOptions()
-	state := &app{opts: opts, projectState: projectState{savedOpts: opts}}
+	state := &app{
+		opts: opts, projectState: projectState{savedOpts: opts},
+		analysisCache: newAnalysisCache(filepath.Join(config, "WaveformCache")),
+	}
 	recovery, previous, recoveryErr := openRecoveryAt(filepath.Join(config, "Recovery"))
 	state.recovery = recovery
 	if recoveryErr != nil {
@@ -618,7 +622,7 @@ func (a *app) filter(items []*asset) {
 					})
 				}
 			}
-			err := current.filter(ctx, opts, update, preview)
+			err := current.filterWithCache(ctx, opts, update, preview, a.analysisCache)
 			if err != nil && ctx.Err() != nil {
 				break
 			}
@@ -685,6 +689,10 @@ func (a *app) filter(items []*asset) {
 }
 
 func (item *asset) filter(ctx context.Context, opts filterOptions, update media.Progress, preview func(media.Info, []timeline.Peak)) error {
+	return item.filterWithCache(ctx, opts, update, preview, nil)
+}
+
+func (item *asset) filterWithCache(ctx context.Context, opts filterOptions, update media.Progress, preview func(media.Info, []timeline.Peak), cache *analysisCache) error {
 	before, err := os.Stat(item.path)
 	if err != nil {
 		return err
@@ -723,6 +731,11 @@ func (item *asset) filter(ctx context.Context, opts filterOptions, update media.
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if reload && cache != nil {
+		if err := cache.store(item.path, stampOf(before), media.AudioChoiceFor(analysis.Info), analysis.Info, analysis.Peaks); err != nil {
+			log.Printf("无法写入波形缓存: %v", err)
+		}
 	}
 	if reload {
 		item.info, item.peaks, item.automatic = info, analysis.Peaks, analysis.Automatic

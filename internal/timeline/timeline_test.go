@@ -100,3 +100,15 @@ func TestHistoryRestoresRefilterState(t *testing.T) {
 		t.Fatalf("redo did not restore edits after refilter: %+v", h)
 	}
 }
+
+func BenchmarkBuildWaveform(b *testing.B) {
+	peaks := make([]Peak, 33_750)
+	for i := range peaks {
+		value := int16(i%30000 + 1)
+		peaks[i] = Peak{Min: -value, Max: value}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		BuildWaveform(peaks)
+	}
+}

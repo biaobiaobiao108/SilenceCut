@@ -1190,14 +1190,14 @@ func (a *app) loadProjectSources(items []*asset, relink string) {
 			if relink != "" {
 				source = relink
 			}
-			file, info, peaks, automatic, err := inspectProjectSource(ctx, source, item.source, item.info, relink != "", item.legacyAudio, func(f float64) {
+			file, info, peaks, automatic, err := inspectProjectSourceCached(ctx, source, item.source, item.info, relink != "", item.legacyAudio, func(f float64) {
 				a.win.Update(func() {
 					if !a.closing && a.sourceSeq == seq {
 						a.sourceProgress = (float64(i) + f) / float64(len(items))
 						a.touch()
 					}
 				})
-			})
+			}, a.analysisCache)
 			if ctx.Err() != nil {
 				break
 			}
@@ -1285,6 +1285,10 @@ func (a *app) cancelProjectSources() {
 }
 
 func inspectProjectSource(ctx context.Context, source string, expectedStamp sourceStamp, expected media.Info, relink, legacyAudio bool, progress media.Progress) (os.FileInfo, media.Info, []timeline.Peak, float64, error) {
+	return inspectProjectSourceCached(ctx, source, expectedStamp, expected, relink, legacyAudio, progress, nil)
+}
+
+func inspectProjectSourceCached(ctx context.Context, source string, expectedStamp sourceStamp, expected media.Info, relink, legacyAudio bool, progress media.Progress, cache *analysisCache) (os.FileInfo, media.Info, []timeline.Peak, float64, error) {
 	before, err := os.Stat(source)
 	if err == nil && !relink && expectedStamp != (sourceStamp{}) && stampOf(before) != expectedStamp {
 		err = errors.New("源文件已改变，请重新定位")
@@ -1296,7 +1300,7 @@ func inspectProjectSource(ctx context.Context, source string, expectedStamp sour
 		if legacyAudio {
 			audio = media.FirstAudioChoice()
 		}
-		info, peaks, err = media.WaveformChoice(ctx, source, progress, audio)
+		info, peaks, err = cache.waveform(ctx, source, before, progress, audio)
 	}
 	if err != nil {
 		return nil, media.Info{}, nil, 0, err

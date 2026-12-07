@@ -212,11 +212,13 @@ func appendPeaks(peaks []timeline.Peak, start int64, pcm []float32, channels int
 	for len(pcm) != 0 {
 		count := min(len(pcm), int(width-start%width)*channels)
 		peak := &peaks[start/width]
+		lowest, highest := float64(0), float64(0)
 		for _, sample := range pcm[:count] {
-			value := int16(max(-32768, min(32767, float64(sample)*32768)))
-			peak.Min = min(peak.Min, value)
-			peak.Max = max(peak.Max, value)
+			value := float64(sample) * 32768
+			lowest, highest = min(lowest, value), max(highest, value)
 		}
+		peak.Min = min(peak.Min, int16(max(-32768, min(32767, lowest))))
+		peak.Max = max(peak.Max, int16(max(-32768, min(32767, highest))))
 		start += int64(count / channels)
 		pcm = pcm[count:]
 	}

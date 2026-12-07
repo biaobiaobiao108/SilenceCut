@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -113,6 +114,57 @@ func TestAppendPeaksRejectsUnboundedAllocation(t *testing.T) {
 	}
 	if _, err := appendPeaks(nil, 0, pcm, 0); err == nil {
 		t.Fatal("invalid channel count was accepted")
+	}
+}
+
+func TestAppendPeaksMatchesPerSampleConversion(t *testing.T) {
+	pcm := make([]float32, 60_000)
+	for i := range pcm {
+		pcm[i] = float32(math.Sin(float64(i)*.37)) * (1.4 + .3*float32(i%11))
+	}
+	start := int64(timeline.PeakSamples - 17)
+	got, err := appendPeaks(nil, start, pcm, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := referencePeaks(nil, start, pcm, 2)
+	if !slices.Equal(got, want) {
+		t.Fatal("block peak conversion changed waveform samples")
+	}
+}
+
+func referencePeaks(peaks []timeline.Peak, start int64, pcm []float32, channels int) []timeline.Peak {
+	const width = timeline.PeakSamples
+	end := start + int64(len(pcm)/channels)
+	needed := (end-1)/width + 1 - int64(len(peaks))
+	if needed > 0 {
+		peaks = append(peaks, make([]timeline.Peak, int(needed))...)
+	}
+	for len(pcm) != 0 {
+		count := min(len(pcm), int(width-start%width)*channels)
+		peak := &peaks[start/width]
+		for _, sample := range pcm[:count] {
+			value := int16(max(-32768, min(32767, float64(sample)*32768)))
+			peak.Min = min(peak.Min, value)
+			peak.Max = max(peak.Max, value)
+		}
+		start += int64(count / channels)
+		pcm = pcm[count:]
+	}
+	return peaks
+}
+
+func BenchmarkAppendPeaks(b *testing.B) {
+	pcm := make([]float32, 10*48000*2)
+	for i := range pcm {
+		pcm[i] = float32(math.Sin(float64(i)*.013)) * .8
+	}
+	b.SetBytes(int64(len(pcm) * 4))
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := appendPeaks(nil, 0, pcm, 2); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 

@@ -418,5 +418,4 @@ func (a *app) previewTickOnce() {
 		}
 	}
 	a.updatePlaybackPosition()
-	a.paintTimeline()
 }
