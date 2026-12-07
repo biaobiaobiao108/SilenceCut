@@ -193,18 +193,25 @@ func tabStrip[E ui.BoolValue](label string, selected *ui.Signal[int], labels []s
 			segmentWidth = max(segmentWidth, w+22)
 		}
 	}
-	at := ui.AnimateTo(func() float32 { return float32(selected.Get()) }, ui.Animation{Duration: switchDuration, Ease: ui.EaseOut})
+	duration := switchDuration
+	if ui.Current().Preferences().ReduceMotion {
+		duration = 0
+	}
+	at := ui.AnimateTo(func() float32 { return float32(selected.Get()) }, ui.Animation{Duration: duration, Ease: ui.EaseOut})
+	gap := float32(controlGap)
+	inset := gap + 1
+	width := segmentWidth*float32(len(labels)) + gap*float32(max(0, len(labels)-1)) + inset*2
 	tabs.Group.Label(label).Style(
-		s.Width(segmentWidth*float32(len(labels))+4), s.Height(30), s.Padding(2), s.Radius(controlRadius),
-		s.Background(rail),
+		s.Width(width), s.Height(30), s.Padding(controlGap), s.Gap(controlGap), s.Align(s.Center), s.Radius(controlRadius),
+		s.Background(s.Transparent), s.BorderColor(border), s.BorderWidth(1),
 	).Disabled(notBool(enabled))
 	enabledNow := false
 	tabs.Group.Draw(func(p *ui.Painter, r ui.Rect) {
 		if !enabledNow {
 			return
 		}
-		capsule := ui.Rect{X: r.X + 2 + at.Peek()*segmentWidth, Y: r.Y + 2, W: segmentWidth, H: r.H - 4}
-		p.Fill(capsule, raised, controlRadius-2)
+		capsule := ui.Rect{X: r.X + inset + at.Peek()*(segmentWidth+gap), Y: r.Y + inset, W: segmentWidth, H: r.H - inset*2}
+		p.Fill(capsule, raised, controlRadius-inset)
 	})
 	ui.Effect(func() {
 		enabledNow = readBool(enabled)()
@@ -214,8 +221,8 @@ func tabStrip[E ui.BoolValue](label string, selected *ui.Signal[int], labels []s
 	tabs.Group.Children(func() {
 		for i, text := range labels {
 			tab := tabs.Segment().Label(text).Style(
-				s.Width(segmentWidth), s.Height(26), s.Radius(controlRadius-2),
-				s.Hover(s.Background(hoverFace.Alpha(.7))),
+				s.Width(segmentWidth), s.Height(24), s.Radius(controlRadius-inset), s.Align(s.Center), s.Justify(s.Center),
+				s.Hover(s.Background(hoverFace)), s.Pressed(s.Background(pressedFace)),
 			).FocusRing(true).Disabled(notBool(enabled))
 			active := func() bool { return selected.Get() == i }
 			tab.Children(func() {

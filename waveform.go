@@ -203,43 +203,52 @@ func (a *app) timeline() {
 			ui.Spacer()
 			a.timelineReadout(item, duration)
 		})
-		tools := ui.Row().Key("timeline-tools").Style(s.Height(40), s.Align(s.Center), s.Gap(2), s.NoShrink(true), s.Padding(0, 5), s.Radius(controlRadius), s.Background(surface), s.BorderColor(border), s.BorderWidth(1)).Label("时间轴工具")
+		tools := ui.Row().Key("timeline-tools").Style(s.Width(s.Fill), s.Height(40), s.Align(s.Center), s.Gap(sectionGap), s.NoShrink(true)).Label("时间轴工具")
 		tools.Children(func() {
 			playing := bound(a, func() bool { return a.player != nil && a.player.Playing() })
-			flatAction(func() string {
-				if playing() {
-					return "暂停"
-				}
-				return "播放"
-			}, bound(a, a.previewPlayable), a.togglePlay).Style(s.Width(38)).Children(func() {
-				glyph := ui.Icon(func() *ui.SVG {
+			toolGroup := func(children func()) {
+				ui.Row().Style(s.Gap(controlGap), s.Align(s.Center), s.NoShrink(true)).Children(children)
+			}
+			toolGroup(func() {
+				flatAction(func() string {
 					if playing() {
-						return iconPause
+						return "暂停"
 					}
-					return iconPlay
-				}).Style(s.Width(19), s.Height(19), s.TextColor(func() s.Color {
-					a.ui.rev.Get()
-					return actionColor(a.previewPlayable(), true)
-				}))
-				if !ui.Current().Preferences().ReduceMotion {
-					glyph.ContentTransition(ui.ContentTransition{Animation: ui.Animation{Duration: switchDuration}})
-				}
+					return "播放"
+				}, bound(a, a.previewPlayable), a.togglePlay).Style(s.Width(38)).Children(func() {
+					glyph := ui.Icon(func() *ui.SVG {
+						if playing() {
+							return iconPause
+						}
+						return iconPlay
+					}).Style(s.Width(19), s.Height(19), s.TextColor(func() s.Color {
+						a.ui.rev.Get()
+						return actionColor(a.previewPlayable(), true)
+					}))
+					if !ui.Current().Preferences().ReduceMotion {
+						glyph.ContentTransition(ui.ContentTransition{Animation: ui.Animation{Duration: switchDuration}})
+					}
+				})
+				iconButton(iconStop, "停止", bound(a, a.previewControlsReady), false, a.stopPreviewAndRewind).Description("停止并回到开头")
 			})
-			iconButton(iconStop, "停止", bound(a, a.previewControlsReady), false, a.stopPreviewAndRewind).Description("停止并回到开头")
-			ui.Divider().Style(s.Height(16), s.AlignSelf(s.Center), s.Margin(0, 3))
 			editable := bound(a, func() bool { _, ok := a.editSpan(); return !a.busy() && ok })
-			iconButton(iconKeep, "保留", editable, false, func() { a.edit(true) })
-			iconButton(iconDiscard, "移除", editable, false, func() { a.edit(false) })
-			iconButton(iconInvert, "反转短段", bound(a, func() bool {
-				_, ok := a.editSpan()
-				return !a.busy() && ok && a.position < duration
-			}), false, a.invertAtPlayhead).Description("从游标起反转最多 0.2 秒，止于当前片段边界")
-			ui.Divider().Style(s.Height(16), s.AlignSelf(s.Center), s.Margin(0, 3))
-			iconButton(iconUndo, "撤销", bound(a, func() bool { return !a.busy() && duration > 0 && item.history.CanUndo() }), false, func() { a.history(false) })
-			iconButton(iconRedo, "重做", bound(a, func() bool { return !a.busy() && duration > 0 && item.history.CanRedo() }), false, func() { a.history(true) })
-			iconButton(iconSample, "采集游标处音量", bound(a, func() bool { return !a.busy() && duration > 0 && len(item.peaks) > 0 }), false, a.sampleThreshold).Description("以采集的音量作为自定义阈值")
+			toolGroup(func() {
+				iconButton(iconKeep, "保留", editable, false, func() { a.edit(true) })
+				iconButton(iconDiscard, "移除", editable, false, func() { a.edit(false) })
+				iconButton(iconInvert, "反转短段", bound(a, func() bool {
+					_, ok := a.editSpan()
+					return !a.busy() && ok && a.position < duration
+				}), false, a.invertAtPlayhead).Description("从游标起反转最多 0.2 秒，止于当前片段边界")
+			})
+			toolGroup(func() {
+				iconButton(iconUndo, "撤销", bound(a, func() bool { return !a.busy() && duration > 0 && item.history.CanUndo() }), false, func() { a.history(false) })
+				iconButton(iconRedo, "重做", bound(a, func() bool { return !a.busy() && duration > 0 && item.history.CanRedo() }), false, func() { a.history(true) })
+			})
+			toolGroup(func() {
+				iconButton(iconSample, "采集游标处音量", bound(a, func() bool { return !a.busy() && duration > 0 && len(item.peaks) > 0 }), false, a.sampleThreshold).Description("以采集的音量作为自定义阈值")
+			})
 			ui.Spacer()
-			ui.Row().Key("zoom-controls").Style(s.Gap(3), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+			ui.Row().Key("zoom-controls").Style(s.Gap(controlGap), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 				iconButton(iconZoomOut, "缩小波形", bound(a, func() bool { return a.detailLength(duration) < duration }), false, func() { a.setZoom(a.detailLength(duration) * 3 / 2) })
 				ui.Slider(a.ui.zoom, 0, 1).Key("zoom").Style(s.Width(64)).Label("波形缩放").Disabled(bound(a, func() bool { return duration <= minLength })).OnChange(func() {
 					value := a.ui.zoom.Peek()

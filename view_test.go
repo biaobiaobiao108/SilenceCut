@@ -121,6 +121,90 @@ func TestLongWaveformNavigation(t *testing.T) {
 	near(item.history.Clips[1].End, 2*timeline.Second, 40_000)
 }
 
+func TestTimelineChromeLayout(t *testing.T) {
+	for _, size := range [][2]int{{930, 690}, {1180, 790}, {1600, 900}} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			item := &asset{
+				name: "口播.wav", info: media.Info{Duration: 5 * timeline.Second, Rate: 48000, Channels: 1},
+				history: timeline.History{Clips: []timeline.Clip{
+					{Span: timeline.Span{End: 3 * timeline.Second}, Keep: true},
+					{Span: timeline.Span{Start: 3 * timeline.Second, End: 5 * timeline.Second}},
+				}},
+			}
+			a := &app{assets: []*asset{item}, selected: item, opts: defaultFilterOptions()}
+			view := ui.NewTester(a.view, float32(size[0]), float32(size[1]))
+
+			group, ok := view.AccessByRole(ui.RoleRadioGroup, "试听模式")
+			first, firstOK := view.AccessByRole(ui.RoleRadio, "过滤后")
+			second, secondOK := view.AccessByRole(ui.RoleRadio, "原始")
+			gap, inset := float32(controlGap), float32(controlGap+1)
+			if !ok || !firstOK || !secondOK || group.Bounds.H != 30 || first.Bounds.H != 24 || second.Bounds.H != 24 ||
+				!first.Checked || second.Checked ||
+				first.Bounds.X != group.Bounds.X+inset || first.Bounds.Y != group.Bounds.Y+inset ||
+				second.Bounds.X != first.Bounds.X+first.Bounds.W+gap ||
+				group.Bounds.X+group.Bounds.W != second.Bounds.X+second.Bounds.W+inset {
+				t.Fatalf("mode control geometry: group=%+v first=%+v second=%+v", group.Bounds, first.Bounds, second.Bounds)
+			}
+
+			toolbar, ok := view.Find("时间轴工具")
+			if !ok || toolbar.H != 40 || toolbar.X != sideWidth+1+workspaceInset || toolbar.X+toolbar.W != float32(size[0]-workspaceInset) {
+				t.Fatalf("toolbar geometry: %+v", toolbar)
+			}
+			button := func(name string) ui.Rect {
+				t.Helper()
+				control, ok := view.AccessByRole(ui.RoleButton, name)
+				if !ok || control.Bounds.H != controlHeight || control.Bounds.Y+control.Bounds.H/2 != toolbar.Y+toolbar.H/2 {
+					t.Fatalf("toolbar button %q: %+v in %+v", name, control.Bounds, toolbar)
+				}
+				return control.Bounds
+			}
+			play, stop := button("播放"), button("停止")
+			keep, discard, invert := button("保留"), button("移除"), button("反转短段")
+			undo, redo, sample := button("撤销"), button("重做"), button("采集游标处音量")
+			zoomOut, zoomIn := button("缩小波形"), button("放大波形")
+			zoom, ok := view.AccessByRole(ui.RoleSlider, "波形缩放")
+			if !ok || zoom.Bounds.Y+zoom.Bounds.H/2 != toolbar.Y+toolbar.H/2 {
+				t.Fatalf("zoom slider: %+v in %+v", zoom.Bounds, toolbar)
+			}
+			assertGap := func(left, right ui.Rect, want float32) {
+				t.Helper()
+				if got := right.X - (left.X + left.W); got != want {
+					t.Fatalf("gap between %+v and %+v = %g, want %g", left, right, got, want)
+				}
+			}
+			assertGap(play, stop, gap)
+			assertGap(stop, keep, sectionGap)
+			assertGap(keep, discard, gap)
+			assertGap(discard, invert, gap)
+			assertGap(invert, undo, sectionGap)
+			assertGap(undo, redo, gap)
+			assertGap(redo, sample, sectionGap)
+			assertGap(zoomOut, zoom.Bounds, gap)
+			assertGap(zoom.Bounds, zoomIn, gap)
+
+			img := view.Image()
+			right := int(toolbar.X + toolbar.W - 2)
+			if got, want := img.RGBAAt(right, int(toolbar.Y+1)), img.RGBAAt(right, int(toolbar.Y-1)); got != want {
+				t.Fatalf("toolbar has a full-row surface or border: %v, background %v", got, want)
+			}
+
+			if err := view.Focus("过滤后"); err != nil || !view.Focused("过滤后") {
+				t.Fatalf("focus filtered mode: %v", err)
+			}
+			if folder := os.Getenv("SILENCECUT_TEST_CAPTURE"); folder != "" {
+				saveView(t, view, filepath.Join(folder, fmt.Sprintf("timeline-focus-%d.png", size[0])))
+			}
+			view.Key(0, ui.KeyRight)
+			if !a.originalPreview || !view.Focused("原始") {
+				t.Fatalf("right key did not choose original mode: original=%t focused=%v", a.originalPreview, view.Focused("原始"))
+			}
+			if folder := os.Getenv("SILENCECUT_TEST_CAPTURE"); folder != "" {
+				saveView(t, view, filepath.Join(folder, fmt.Sprintf("timeline-original-%d.png", size[0])))
+			}
+		})
+	}
+}
+
 func TestTimelineAccessibility(t *testing.T) {
 	item := &asset{
 		name: "口播.wav", info: media.Info{Duration: 5 * timeline.Second, Rate: 48000, Channels: 1},

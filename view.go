@@ -22,6 +22,7 @@ const (
 	settingsWidth    = 272
 	sectionGap       = 12
 	controlHeight    = 34
+	controlGap       = 2
 	controlRadius    = 8
 	surfaceRadius    = 12
 	overlayRadius    = 16
