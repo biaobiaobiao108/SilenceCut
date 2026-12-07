@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -107,6 +108,46 @@ func TestCommandPalette(t *testing.T) {
 	view.Frame()
 	if a.commands.Open.Peek() || !a.originalPreview || !view.Focused("口播.wav") {
 		t.Fatal("selection did not close, run once, and restore focus")
+	}
+}
+
+func TestCommandPaletteKeepsSizeWhileSearching(t *testing.T) {
+	item := &asset{name: "口播.wav", info: media.Info{Duration: 5 * timeline.Second}}
+	a := &app{opts: defaultFilterOptions(), assets: []*asset{item}, selected: item}
+	view := ui.NewTester(a.view, 930, 690)
+	view.Key(commandPaletteModifier(), ui.KeySlash)
+
+	dialog := func() ui.Rect {
+		t.Helper()
+		node, ok := view.AccessByRole(ui.RoleDialog, "命令面板")
+		if !ok || node.Offscreen {
+			t.Fatal("missing command palette dialog")
+		}
+		return node.Bounds
+	}
+	initial := dialog()
+	capture := func(name string) {
+		if folder := os.Getenv("SILENCECUT_TEST_CAPTURE"); folder != "" {
+			saveView(t, view, filepath.Join(folder, name))
+		}
+	}
+	capture("command-palette-initial.png")
+	view.Type("导出")
+	if got := dialog(); got != initial {
+		t.Fatalf("search changed command palette size: before %+v, after %+v", initial, got)
+	}
+	capture("command-palette-match.png")
+	if _, ok := view.AccessByRole(ui.RoleListItem, "没有匹配的命令"); ok {
+		t.Fatal("no-results row appeared while commands matched")
+	}
+	view.Type("zzzz")
+	if got := dialog(); got != initial {
+		t.Fatalf("empty search changed command palette size: before %+v, after %+v", initial, got)
+	}
+	capture("command-palette-empty.png")
+	empty, ok := view.AccessByRole(ui.RoleListItem, "没有匹配的命令")
+	if !ok || !empty.Disabled || empty.Offscreen {
+		t.Fatalf("missing disabled no-results row: %+v", empty)
 	}
 }
 

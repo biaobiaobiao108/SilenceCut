@@ -2,6 +2,8 @@ package main
 
 import (
 	"runtime"
+	"strings"
+	"unicode"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/command"
@@ -77,12 +79,7 @@ func (a *app) commandPalette() {
 		if !a.commands.Open.Peek() {
 			return nil
 		}
-		actions := a.paletteActions()
-		out := make([]command.Item, len(actions))
-		for i, action := range actions {
-			out[i] = action.item
-		}
-		return out
+		return a.paletteItems()
 	}
 	command.Palette(&a.commands, items, func(id string) {
 		for _, action := range a.paletteActions() {
@@ -93,4 +90,69 @@ func (a *app) commandPalette() {
 			}
 		}
 	})
+}
+
+// paletteItems keeps the no-results message inside the fixed-height list.
+// MyGo otherwise draws it below the list and grows the dialog.
+func (a *app) paletteItems() []command.Item {
+	actions := a.paletteActions()
+	items := make([]command.Item, len(actions))
+	for i, action := range actions {
+		items[i] = action.item
+	}
+	query := strings.TrimSpace(a.commands.Query.Peek())
+	if query == "" || paletteMatches(items, query) {
+		return items
+	}
+	empty := a.commands.EmptyText
+	if empty == "" {
+		empty = "没有匹配的命令"
+	}
+	return append(items, command.Item{ID: "no-match", Title: empty, Keywords: query, Disabled: true})
+}
+
+func paletteMatches(items []command.Item, query string) bool {
+	terms := strings.Fields(query)
+	for _, item := range items {
+		matched := true
+		for _, term := range terms {
+			if !paletteTextMatches(item.Title, term) && !paletteTextMatches(item.Keywords, term) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
+func paletteTextMatches(text, query string) bool {
+	q := []rune(query)
+	if len(q) == 0 {
+		return true
+	}
+	at := 0
+	for _, r := range text {
+		if paletteRuneEqual(r, q[at]) {
+			at++
+			if at == len(q) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func paletteRuneEqual(a, b rune) bool {
+	if a == b {
+		return true
+	}
+	for r := unicode.SimpleFold(a); r != a; r = unicode.SimpleFold(r) {
+		if r == b {
+			return true
+		}
+	}
+	return false
 }
