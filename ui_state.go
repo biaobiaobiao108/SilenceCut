@@ -30,6 +30,7 @@ type uiSignals struct {
 	viewLength      *ui.Signal[int64]
 	assets          *ui.Signal[[]*asset]
 	selectedRev     *ui.Signal[uint64]
+	previewRev      *ui.Signal[uint64]
 	dragActive      *ui.Signal[bool]
 	waveCursor      *ui.Signal[s.CursorShape]
 	overviewCursor  *ui.Signal[s.CursorShape]
@@ -58,6 +59,7 @@ func (a *app) ensureUI() {
 		a.ui.viewLength = ui.NewSignal(int64(0))
 		a.ui.assets = ui.NewSignalFunc(slices.Clone(a.assets), slices.Equal)
 		a.ui.selectedRev = ui.NewSignal(uint64(0))
+		a.ui.previewRev = ui.NewSignal(uint64(0))
 		a.ui.dragActive = ui.NewSignal(false)
 		a.ui.waveCursor = ui.NewSignal(s.CursorCrosshair)
 		a.ui.overviewCursor = ui.NewSignal(s.CursorCrosshair)
@@ -129,6 +131,11 @@ func (a *app) selectionChanged() {
 	a.ui.waveCursor.Set(s.CursorCrosshair)
 	a.ui.overviewCursor.Set(s.CursorCrosshair)
 	a.ui.selectedRev.Update(func(v uint64) uint64 { return v + 1 })
+}
+
+func (a *app) previewChanged() {
+	a.ensureUI()
+	a.ui.previewRev.Update(func(v uint64) uint64 { return v + 1 })
 }
 
 func (a *app) currentZoom() float64 {

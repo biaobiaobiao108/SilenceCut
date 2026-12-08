@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -268,6 +269,55 @@ func TestOriginalVideoUsesSourceClock(t *testing.T) {
 	if !a.updatePlaybackPosition() || a.position != 3*s {
 		t.Fatalf("original playback should play removed intervals, got %d", a.position)
 	}
+}
+
+func TestVideoPreviewAppearsAfterPlayerAdoption(t *testing.T) {
+	source, err := filepath.Abs(filepath.Join("scripts", "fixtures", "smoke.mp4"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, peaks, err := media.WaveformChoice(t.Context(), source, func(float64) {}, media.AudioChoiceFor(media.Info{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Stat(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := video.Open(source)
+	if errors.Is(err, video.ErrUnsupported) {
+		t.Skip(err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	p.SetMuted(true)
+	p.Pause()
+	item := &asset{
+		name: filepath.Base(source), path: source, file: file, info: info, peaks: peaks,
+		waveform: timeline.BuildWaveform(peaks),
+		history:  timeline.History{Clips: []timeline.Clip{{Span: timeline.Span{End: info.Duration}, Keep: true}}},
+	}
+	a := &app{assets: []*asset{item}, selected: item, opts: defaultFilterOptions()}
+	view := ui.NewTester(a.view, 1180, 790)
+	view.Frame()
+
+	a.player, a.video, a.previewSince = p, p, time.Now()
+	a.previewChanged()
+	a.touch()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		view.Frame()
+		if err := p.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if p.Ready() {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("video preview did not attach the adopted player")
 }
 
 func TestFilteredVideoAnticipatesCutBetweenUpdates(t *testing.T) {

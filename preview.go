@@ -38,6 +38,7 @@ func (a *app) closePreview() {
 		a.player.Close()
 	}
 	a.player, a.video, a.previewIssue = nil, nil, ""
+	a.previewChanged()
 	a.previewWarning = ""
 	a.previewSince, a.videoSeekAt = time.Time{}, time.Time{}
 	a.wasPlaying = false
@@ -100,6 +101,7 @@ func (a *app) startPreview(item *asset, clips []timeline.Clip, playAfterLoad boo
 			} else {
 				a.seek(a.position)
 			}
+			a.previewChanged()
 			if playAfterLoad {
 				a.togglePlay()
 			}

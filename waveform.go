@@ -261,15 +261,17 @@ func (a *app) timeline() {
 			return !item.offline && !a.previewAudioOnly && (item.info.Video || pending != nil && pending.info.Video)
 		}), func() {
 			ui.Box().Key("video-preview").Style(s.Grow(1.15), s.MinHeight(120), s.Align(s.Center), s.Justify(s.Center), s.Radius(surfaceRadius), s.Background(screen), s.BorderColor(border), s.BorderWidth(1), s.Overflow(s.Clip)).Children(func() {
-				if a.video != nil {
-					video := ui.Video(a.video).Fit(ui.Contain).Key(a.previewSeq).Style(s.Width(s.Fill), s.Height(s.Fill), s.Opacity(func() float32 {
+				ui.DynamicOn(a.ui.previewRev.Get, func(uint64) {
+					if a.video == nil {
+						return
+					}
+					ui.Video(a.video).Fit(ui.Contain).Key(a.previewSeq).Style(s.Width(s.Fill), s.Height(s.Fill), s.Opacity(func() float32 {
 						if a.video != nil && a.video.Ready() {
 							return 1
 						}
 						return 0
 					}), ui.Animate(opacityMotion))
-					_ = video
-				}
+				})
 				ui.Show(bound(a, func() bool {
 					return pending == nil && (a.video == nil || !a.video.Ready())
 				}), func() {
