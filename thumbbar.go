@@ -171,6 +171,10 @@ func (a *app) releaseMinimizedVideo() {
 
 func (a *app) restorePreview() {
 	a.stopBackgroundPreview()
+	if a.filteredVideo != nil {
+		a.updatePlaybackPosition()
+		a.filteredVideo.seek(a.position)
+	}
 	if a.thumbBar.videoAudioCancel != nil {
 		resume := a.loadingMinimizedVideo() || a.player.Playing()
 		a.updatePlaybackPosition()

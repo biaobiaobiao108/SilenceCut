@@ -53,6 +53,20 @@ func runInstallSmoke(projectPath, outputDir string) error {
 		if readErr != nil || n == 0 {
 			return fmt.Errorf("安装测试试听没有解码样本 · %s: %w", filepath.Base(source), readErr)
 		}
+		if info.Video {
+			video, err := media.OpenVideoPreview(ctx, source, choice)
+			if err != nil {
+				return fmt.Errorf("打开安装测试视频试听 · %s: %w", filepath.Base(source), err)
+			}
+			_, frame, frameErr := video.Next()
+			video.Close()
+			if frameErr != nil {
+				return fmt.Errorf("安装测试视频试听解码失败 · %s: %w", filepath.Base(source), frameErr)
+			}
+			if frame == nil {
+				return fmt.Errorf("安装测试视频试听没有画面 · %s", filepath.Base(source))
+			}
+		}
 		spans := timeline.Kept(saved.Clips)
 		if len(spans) == 0 {
 			return fmt.Errorf("安装测试素材没有可导出区间 · %s", filepath.Base(source))

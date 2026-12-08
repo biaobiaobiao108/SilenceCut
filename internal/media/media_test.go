@@ -22,6 +22,102 @@ import (
 
 func discardProgress(float64) {}
 
+func TestVideoPreviewDecoderSeeksAndDecodes(t *testing.T) {
+	source := filepath.Join("..", "..", "scripts", "fixtures", "smoke.mp4")
+	d, err := OpenVideoPreview(t.Context(), source, AudioChoice{Track: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if err := d.SeekTime(500_000); err != nil {
+		t.Fatal(err)
+	}
+	var previous int64 = -1
+	for i := 0; i < 3; i++ {
+		pts, img, err := d.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pts < previous || img.Bounds().Empty() {
+			t.Fatalf("invalid video frame at %d", pts)
+		}
+		previous = pts
+	}
+}
+
+func TestVideoPreviewHonorsRotation(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg is required to create the video")
+	}
+	dir := t.TempDir()
+	base, source := filepath.Join(dir, "base.mp4"), filepath.Join(dir, "rotated.mp4")
+	out, err := exec.Command(ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=80x40:r=10:d=1", "-f", "lavfi", "-i", "sine=d=1", "-c:v", "libx264", "-c:a", "aac", "-shortest", base).CombinedOutput()
+	if err != nil {
+		t.Fatalf("fixture: %v %s", err, out)
+	}
+	out, err = exec.Command(ffmpeg, "-v", "error", "-display_rotation", "90", "-i", base, "-c", "copy", source).CombinedOutput()
+	if err != nil {
+		t.Fatalf("rotation: %v %s", err, out)
+	}
+	expected, err := exec.Command(ffmpeg, "-v", "error", "-i", source, "-frames:v", "1", "-pix_fmt", "rgba", "-f", "rawvideo", "-").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := OpenVideoPreview(t.Context(), source, AudioChoice{Track: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	_, picture, err := d.Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if picture.Bounds().Dx() != 40 || picture.Bounds().Dy() != 80 {
+		t.Fatalf("rotated size: %v", picture.Bounds())
+	}
+	var total int
+	for i := range expected {
+		total += int(math.Abs(float64(int(expected[i]) - int(picture.Pix[i]))))
+	}
+	if float64(total)/float64(len(expected)) > 5 {
+		t.Fatalf("rotated frame differs from ffmpeg: mean error %.2f", float64(total)/float64(len(expected)))
+	}
+}
+
+func BenchmarkVideoPreviewDecoder(b *testing.B) {
+	path := os.Getenv("SILENCECUT_TEST_VIDEO")
+	if path == "" {
+		b.Skip("set SILENCECUT_TEST_VIDEO to a video file")
+	}
+	d, err := OpenVideoPreview(b.Context(), path, AudioChoice{Track: -1})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer d.Close()
+	at, err := strconv.ParseInt(os.Getenv("SILENCECUT_PREVIEW_SEEK_SECONDS"), 10, 64)
+	if err != nil && os.Getenv("SILENCECUT_PREVIEW_SEEK_SECONDS") != "" {
+		b.Fatal(err)
+	}
+	if at < 0 || at > math.MaxInt64/timeline.Second {
+		b.Fatal("invalid preview seek")
+	}
+	if err := d.SeekTime(at * timeline.Second); err != nil {
+		b.Fatal(err)
+	}
+	for b.Loop() {
+		_, _, err := d.Next()
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+	if d.hardware {
+		b.ReportMetric(1, "hardware")
+	} else {
+		b.ReportMetric(0, "hardware")
+	}
+}
+
 func TestExportRetryPolicy(t *testing.T) {
 	const (
 		softwareMode        = int32(1)
@@ -847,6 +943,21 @@ func TestHDRExportToneMapsPixels(t *testing.T) {
 			if err != nil {
 				t.Fatalf("fixture: %v\n%s", err, out)
 			}
+			preview, err := OpenVideoPreview(t.Context(), source, AudioChoice{Track: -1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, picture, err := preview.Next()
+			preview.Close()
+			if err != nil {
+				t.Fatalf("HDR preview: %v", err)
+			}
+			left := picture.RGBAAt(picture.Bounds().Dx()/6, picture.Bounds().Dy()/2).R
+			middle := picture.RGBAAt(picture.Bounds().Dx()/2, picture.Bounds().Dy()/2).R
+			right := picture.RGBAAt(picture.Bounds().Dx()*5/6, picture.Bounds().Dy()/2).R
+			if !(left < middle && middle < right) {
+				t.Fatalf("HDR preview lost tonal detail: %d %d %d", left, middle, right)
+			}
 			path, err := Export(context.Background(), source, dir, "sdr", []timeline.Span{{End: 900000}}, discardProgress)
 			if err != nil {
 				t.Fatal(err)
@@ -1179,7 +1290,7 @@ func BenchmarkLongVideoExport(b *testing.B) {
 	if !info.Video || info.Duration < 60*timeline.Second {
 		b.Fatalf("expected at least a minute of video: %+v", info)
 	}
-	settings := timeline.Settings{Threshold: timeline.AutomaticThreshold(peaks), Before: 250000, After: 250000}
+	settings := timeline.Settings{Threshold: timeline.AutomaticThreshold(peaks), MinPause: 200_000, Before: 65_000, After: 80_000, BreathMargin: 7}
 	clips, err := Detect(ctx, source, settings, discardProgress)
 	if err != nil {
 		b.Fatal(err)

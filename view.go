@@ -529,7 +529,11 @@ func (a *app) previewFeedback(item *asset) {
 	ui.Dynamic(func() {
 		a.ui.rev.Get()
 		if a.previewIssue == "" {
-			ui.Text("正在打开原片…").Style(s.FontSize(12), s.TextColor(muted)).Role(ui.RoleStatus)
+			message := "正在打开原片…"
+			if a.filteredVideo != nil && a.filteredVideo.bitmap != nil {
+				message = "正在定位视频…"
+			}
+			ui.Text(message).Style(s.FontSize(12), s.TextColor(muted)).Role(ui.RoleStatus)
 			return
 		}
 		ui.Column().Style(s.Padding(railInset), s.Gap(8), s.Align(s.Center), s.Justify(s.Center)).Children(func() {

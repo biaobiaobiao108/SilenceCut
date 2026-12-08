@@ -7,7 +7,7 @@ typedef struct CutInput CutInput;
 typedef struct CutOutput CutOutput;
 typedef struct CutCancel CutCancel;
 
-enum { CUT_AUDIO_ONLY, CUT_SOFTWARE, CUT_HARDWARE_ENCODER, CUT_HARDWARE, CUT_DIRECT };
+enum { CUT_AUDIO_ONLY, CUT_SOFTWARE, CUT_HARDWARE_ENCODER, CUT_HARDWARE, CUT_DIRECT, CUT_PREVIEW, CUT_PREVIEW_HARDWARE };
 enum { CUT_VIDEO_ENCODE_ERROR = 1, CUT_VIDEO_DECODE_ERROR };
 enum { CUT_AUDIO_TRACK_NOT_FOUND = -0x60000001 };
 
@@ -32,6 +32,10 @@ CutInput *cut_open(const char *path, int mode, CutCancel *cancel, CutInfo *info,
 void cut_close(CutInput *in);
 int cut_skip_gap(CutInput *in, int64_t after, int64_t before, int initial);
 int cut_seek_audio(CutInput *in, int64_t position);
+int cut_seek_video(CutInput *in, int64_t position);
+int cut_preview_image(CutInput *in, uint8_t *pixels, int width, int height, int stride, int previous);
+int cut_preview_rotation(CutInput *in);
+void cut_preview_aspect(CutInput *in, int *num, int *den);
 void cut_audio_stereo(CutInput *in);
 int cut_next(CutInput *in, CutFrame *frame);
 int cut_hold_video(CutInput *in);

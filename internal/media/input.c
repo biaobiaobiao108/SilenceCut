@@ -4,9 +4,11 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/hwcontext.h>
+#include <libavutil/display.h>
 #include <libswresample/swresample.h>
 #include "input.h"
 
@@ -197,7 +199,7 @@ CutInput *cut_open(const char *path, int mode, CutCancel *cancel, CutInfo *info,
         info->width = video->codecpar->width;
         info->height = video->codecpar->height;
         if (mode != CUT_AUDIO_ONLY) {
-            *err = open_decoder(video, &in->decoder[1], in, mode >= CUT_HARDWARE);
+            *err = open_decoder(video, &in->decoder[1], in, mode >= CUT_HARDWARE && mode != CUT_PREVIEW);
             if (*err < 0) goto fail;
             info->hardware_decoder = in->hardware_format != AV_PIX_FMT_NONE;
         }
@@ -212,9 +214,12 @@ fail:
 void cut_close(CutInput *in) {
     if (!in) return;
     swr_free(&in->convert);
+    sws_freeContext(in->preview_scale);
+    sws_freeContext(in->preview_tone_map);
     av_channel_layout_uninit(&in->layout);
     av_channel_layout_uninit(&in->source_layout);
     av_frame_free(&in->pending);
+    av_frame_free(&in->preview_download);
     av_frame_free(&in->last_video);
     av_frame_free(&in->audio);
     av_frame_free(&in->decoded);
@@ -246,6 +251,77 @@ int cut_seek_audio(CutInput *in, int64_t position) {
     AVStream *stream = in->format->streams[in->audio_index];
     int64_t timestamp = av_rescale_q(in->origin + position, AV_TIME_BASE_Q, stream->time_base);
     return seek_input(in, in->audio_index, timestamp);
+}
+
+int cut_seek_video(CutInput *in, int64_t position) {
+    if (in->video_index < 0 || !in->decoder[1]) return AVERROR_STREAM_NOT_FOUND;
+    AVStream *stream = in->format->streams[in->video_index];
+    int64_t timestamp = av_rescale_q(in->origin + position, AV_TIME_BASE_Q, stream->time_base);
+    return seek_input(in, in->video_index, timestamp);
+}
+
+int cut_preview_rotation(CutInput *in) {
+    AVStream *stream = in->format->streams[in->video_index];
+    const AVPacketSideData *side = av_packet_side_data_get(stream->codecpar->coded_side_data,
+        stream->codecpar->nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX);
+    if (!side || side->size < 9 * sizeof(int32_t)) return 0;
+    double angle = -av_display_rotation_get((const int32_t *)side->data);
+    if (isnan(angle)) return 0;
+    int rotation = (int)lround(angle / 90.0) * 90;
+    return (rotation % 360 + 360) % 360;
+}
+
+void cut_preview_aspect(CutInput *in, int *num, int *den) {
+    AVStream *stream = in->format->streams[in->video_index];
+    AVRational aspect = av_guess_sample_aspect_ratio(in->format, stream, NULL);
+    *num = aspect.num > 0 ? aspect.num : 1;
+    *den = aspect.den > 0 ? aspect.den : 1;
+}
+
+int cut_preview_image(CutInput *in, uint8_t *pixels, int width, int height, int stride, int previous) {
+    AVFrame *frame = previous ? in->last_video : in->decoded;
+    if (frame->hw_frames_ctx) {
+        if (!in->preview_download) in->preview_download = av_frame_alloc();
+        if (!in->preview_download) return AVERROR(ENOMEM);
+        av_frame_unref(in->preview_download);
+        int err = av_hwframe_transfer_data(in->preview_download, frame, 0);
+        if (err < 0) return err;
+        err = av_frame_copy_props(in->preview_download, frame);
+        if (err < 0) return err;
+        frame = in->preview_download;
+    }
+    int transfer = frame->color_trc == AVCOL_TRC_UNSPECIFIED ? in->decoder[1]->color_trc : frame->color_trc;
+    if (transfer == AVCOL_TRC_SMPTE2084 || transfer == AVCOL_TRC_ARIB_STD_B67) {
+        if (!in->preview_tone_map) {
+            in->preview_tone_map = sws_alloc_context();
+            if (!in->preview_tone_map) return AVERROR(ENOMEM);
+            in->preview_tone_map->flags = SWS_BILINEAR;
+            in->preview_tone_map->intent = SWS_INTENT_PERCEPTUAL;
+        }
+        AVFrame input = *frame, output = {0};
+        input.color_trc = transfer;
+        if (input.color_primaries == AVCOL_PRI_UNSPECIFIED) input.color_primaries = AVCOL_PRI_BT2020;
+        if (input.colorspace == AVCOL_SPC_UNSPECIFIED) input.colorspace = AVCOL_SPC_BT2020_NCL;
+        if (input.color_range == AVCOL_RANGE_UNSPECIFIED) input.color_range = AVCOL_RANGE_MPEG;
+        output.width = width; output.height = height; output.format = AV_PIX_FMT_RGBA;
+        output.data[0] = pixels; output.linesize[0] = stride;
+        output.color_primaries = AVCOL_PRI_BT709; output.color_trc = AVCOL_TRC_BT709;
+        output.colorspace = AVCOL_SPC_RGB; output.color_range = AVCOL_RANGE_JPEG;
+        return sws_scale_frame(in->preview_tone_map, &output, &input);
+    }
+    in->preview_scale = sws_getCachedContext(in->preview_scale, frame->width, frame->height,
+        frame->format, width, height, AV_PIX_FMT_RGBA, SWS_BILINEAR, NULL, NULL, NULL);
+    if (!in->preview_scale) return AVERROR(ENOMEM);
+    int space = frame->colorspace == AVCOL_SPC_UNSPECIFIED ? SWS_CS_DEFAULT : frame->colorspace;
+    const int *coefficients = sws_getCoefficients(space);
+    int err = sws_setColorspaceDetails(in->preview_scale, coefficients,
+        frame->color_range == AVCOL_RANGE_JPEG, coefficients, 1, 0, 1 << 16, 1 << 16);
+    if (err < 0) return err;
+    uint8_t *dest[] = {pixels, NULL, NULL, NULL};
+    int lines[] = {stride, 0, 0, 0};
+    int result = sws_scale(in->preview_scale, (const uint8_t *const *)frame->data,
+        frame->linesize, 0, frame->height, dest, lines);
+    return result == height ? 0 : AVERROR_INVALIDDATA;
 }
 
 void cut_audio_stereo(CutInput *in) {
@@ -316,7 +392,7 @@ static int decode_next(CutInput *in, CutFrame *frame) {
             }
             if (err < 0) return err;
             int stream = in->packet->stream_index;
-            int which = stream == in->audio_index ? 0 : stream == in->video_index && in->decoder[1] ? 1 : -1;
+            int which = stream == in->audio_index && in->mode < CUT_PREVIEW ? 0 : stream == in->video_index && in->decoder[1] ? 1 : -1;
             if (which >= 0) {
                 err = avcodec_send_packet(in->decoder[which], in->packet);
                 in->active = which;
@@ -337,7 +413,7 @@ static int decode_next(CutInput *in, CutFrame *frame) {
             return 0;
         }
         int which = in->drain++;
-        if (in->decoder[which]) {
+        if (in->decoder[which] && (which != 0 || in->mode < CUT_PREVIEW)) {
             int err = avcodec_send_packet(in->decoder[which], NULL);
             if (err < 0 && err != AVERROR_EOF) {
                 if (which == 1) frame->video_error = CUT_VIDEO_DECODE_ERROR;

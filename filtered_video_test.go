@@ -1,0 +1,224 @@
+package main
+
+import (
+	"context"
+	"image"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"silencecut/internal/media"
+	"silencecut/internal/timeline"
+)
+
+func TestFilteredVideoDropsFramesFromOldSeek(t *testing.T) {
+	v := &filteredVideo{frames: make(chan filteredVideoFrame, 4), seeks: make(chan filteredVideoSeek, 1), sequence: 1}
+	frame := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	v.frames <- filteredVideoFrame{position: 1, image: frame, sequence: 1}
+	v.seek(100)
+	if v.update(100) || v.ready {
+		t.Fatal("accepted a frame from the previous seek")
+	}
+	v.frames <- filteredVideoFrame{position: 100, image: frame, sequence: 2}
+	if !v.update(100) || !v.ready {
+		t.Fatal("did not display the current seek")
+	}
+}
+
+func TestFilteredVideoBufferingCanBeStopped(t *testing.T) {
+	item := &asset{info: media.Info{Duration: 2 * timeline.Second, Video: true}, history: timeline.History{Clips: []timeline.Clip{{Span: timeline.Span{End: 2 * timeline.Second}, Keep: true}}}}
+	p := &testPreviewPlayer{}
+	v := &filteredVideo{frames: make(chan filteredVideoFrame, 1), seeks: make(chan filteredVideoSeek, 1)}
+	a := &app{selected: item, previewState: previewState{player: p, filteredVideo: v}}
+	a.togglePlay()
+	if !a.filteredResume || p.Playing() {
+		t.Fatal("play did not wait for the target frame")
+	}
+	a.stopPreviewAndRewind()
+	if a.filteredResume || p.Playing() {
+		t.Fatal("stop did not cancel buffered playback")
+	}
+}
+
+func TestFilteredVideoDecodesAndCancels(t *testing.T) {
+	path := filepath.Join("scripts", "fixtures", "smoke.mp4")
+	file, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clips := []timeline.Clip{{Span: timeline.Span{End: 10 * timeline.Second}, Keep: true}}
+	v := startFilteredVideo(context.Background(), path, file, media.AudioChoice{Track: -1}, 0, clips)
+	defer v.close()
+	deadline := time.Now().Add(5 * time.Second)
+	for !v.ready && time.Now().Before(deadline) {
+		select {
+		case err := <-v.errors:
+			t.Fatal(err)
+		default:
+		}
+		v.update(0)
+		time.Sleep(time.Millisecond)
+	}
+	if !v.ready {
+		t.Fatal("no preview frame")
+	}
+	v.seek(500_000)
+	deadline = time.Now().Add(5 * time.Second)
+	for !v.ready && time.Now().Before(deadline) {
+		select {
+		case err := <-v.errors:
+			t.Fatal(err)
+		default:
+		}
+		v.update(500_000)
+		time.Sleep(time.Millisecond)
+	}
+	if !v.ready {
+		t.Fatal("seek did not produce a preview frame")
+	}
+	// Rapid seeks must discard old frames, including at the end of the file.
+	v.seek(0)
+	v.seek(10 * timeline.Second)
+	deadline = time.Now().Add(5 * time.Second)
+	for !v.ready && time.Now().Before(deadline) {
+		select {
+		case err := <-v.errors:
+			t.Fatal(err)
+		default:
+		}
+		v.update(10 * timeline.Second)
+		time.Sleep(time.Millisecond)
+	}
+	if !v.ready {
+		t.Fatal("final seek did not produce a preview frame")
+	}
+	v.close()
+	select {
+	case <-v.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("decoder did not stop")
+	}
+}
+
+func TestFilteredVideoSkipsLongRemovedRange(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg creates the video fixture")
+	}
+	path := filepath.Join(t.TempDir(), "long-gap.mp4")
+	out, err := exec.Command(ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=12", "-f", "lavfi", "-i", "sine=d=12", "-c:v", "libx264", "-g", "10", "-c:a", "aac", "-shortest", path).CombinedOutput()
+	if err != nil {
+		t.Fatalf("fixture: %v %s", err, out)
+	}
+	file, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := timeline.Second
+	clips := []timeline.Clip{
+		{Span: timeline.Span{End: s}, Keep: true},
+		{Span: timeline.Span{Start: s, End: 9 * s}},
+		{Span: timeline.Span{Start: 9 * s, End: 12 * s}, Keep: true},
+	}
+	v := startFilteredVideo(t.Context(), path, file, media.AudioChoice{Track: -1}, 0, clips)
+	defer v.close()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case frame := <-v.frames:
+			if frame.position >= 9*s {
+				return
+			}
+			if frame.position >= s {
+				t.Fatalf("retained a removed frame at %d", frame.position)
+			}
+		case err := <-v.errors:
+			t.Fatal(err)
+		case <-deadline:
+			t.Fatal("did not reach the next retained range")
+		}
+	}
+}
+
+func TestFilteredVideoLongPlayback(t *testing.T) {
+	path := os.Getenv("SILENCECUT_TEST_PREVIEW_VIDEO")
+	if path == "" {
+		t.Skip("set SILENCECUT_TEST_PREVIEW_VIDEO")
+	}
+	file, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, err := defaultFilterOptions().settings(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	analysis, err := media.AnalyzeAudio(t.Context(), path, settings, func(float64) {}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at, ok := nextRetained(analysis.Clips, analysis.Info.Duration*4/5)
+	if !ok {
+		t.Fatal("no retained clip")
+	}
+	p, err := openAudioPreviewContext(t.Context(), path, analysis.Clips, media.AudioChoiceFor(analysis.Info))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	item := &asset{path: path, file: file, info: analysis.Info, history: timeline.History{Clips: analysis.Clips}}
+	v := startFilteredVideo(t.Context(), path, file, media.AudioChoiceFor(analysis.Info), at, analysis.Clips)
+	defer v.close()
+	a := &app{selected: item, assets: []*asset{item}, opts: defaultFilterOptions(), previewState: previewState{player: p, filteredVideo: v}}
+	a.position = at
+	view := ui.NewTester(a.view, 1180, 790)
+	p.Seek(time.Duration(at) * time.Microsecond)
+	deadline := time.Now().Add(10 * time.Second)
+	for !v.ready && time.Now().Before(deadline) {
+		select {
+		case err := <-v.errors:
+			t.Fatal(err)
+		default:
+		}
+		v.update(at)
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !v.ready {
+		t.Fatal("preview did not become ready")
+	}
+	a.previewChanged()
+	view.Frame()
+	p.Play()
+	start := time.Now()
+	previousFrame := v.displayed
+	frames := 0
+	var maxLag int64
+	for time.Since(start) < 8*time.Second {
+		a.previewTickOnce()
+		view.Frame()
+		if v.displayed != previousFrame {
+			frames++
+			previousFrame = v.displayed
+		}
+		var lag int64
+		for i := clipAt(analysis.Clips, v.displayed); i < len(analysis.Clips) && analysis.Clips[i].Start < a.position; i++ {
+			clip := analysis.Clips[i]
+			if clip.Keep {
+				lag += max(0, min(clip.End, a.position)-max(clip.Start, v.displayed))
+			}
+		}
+		maxLag = max(maxLag, lag)
+		time.Sleep(16 * time.Millisecond)
+	}
+	t.Logf("source %.3fs -> %.3fs in %s; playing=%t frames=%d max-video-lag=%s", float64(at)/1e6, float64(a.position)/1e6, time.Since(start), p.Playing(), frames, time.Duration(maxLag)*time.Microsecond)
+	if a.position <= at+2*timeline.Second {
+		t.Fatal("playback did not advance")
+	}
+	if frames < 60 || maxLag > 500_000 {
+		t.Fatalf("video failed to keep up: frames=%d lag=%s", frames, time.Duration(maxLag)*time.Microsecond)
+	}
+}

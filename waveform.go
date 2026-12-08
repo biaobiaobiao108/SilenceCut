@@ -3,7 +3,6 @@ package main
 import (
 	"math"
 	"sort"
-	"strconv"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -184,6 +183,7 @@ func clipAt(clips []timeline.Clip, at int64) int {
 }
 
 func (a *app) stopPlayback() {
+	a.filteredResume = false
 	if a.player != nil {
 		a.player.Pause()
 	}
@@ -264,6 +264,9 @@ func (a *app) timeline() {
 		}), func() {
 			ui.Box().Key("video-preview").Style(s.Grow(1.15), s.MinHeight(120), s.Align(s.Center), s.Justify(s.Center), s.Radius(surfaceRadius), s.Background(screen), s.BorderColor(border), s.BorderWidth(1), s.Overflow(s.Clip)).Children(func() {
 				ui.DynamicOn(a.ui.previewRev.Get, func(uint64) {
+					if a.filteredVideo != nil && a.filteredVideo.bitmap != nil {
+						ui.Image(a.filteredVideo.bitmap).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
+					}
 					if a.video != nil {
 						ui.Video(a.video).Fit(ui.Contain).Key(a.previewSeq).Style(s.Width(s.Fill), s.Height(s.Fill), s.Opacity(func() float32 {
 							if a.video != nil && a.video.Ready() {
@@ -272,15 +275,9 @@ func (a *app) timeline() {
 							return 0
 						}), ui.Animate(opacityMotion))
 					}
-					for i := range a.videoPreloads {
-						// Keep preloaded players attached while hidden so their seeks decode frames.
-						ui.Video(a.videoPreloads[i].player).Fit(ui.Contain).Key("video-preload-"+strconv.Itoa(i)).Style(
-							s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(1), s.Height(1), s.Opacity(0),
-						)
-					}
 				})
 				ui.Show(bound(a, func() bool {
-					return pending == nil && (a.video == nil || !a.video.Ready())
+					return pending == nil && (a.video == nil || !a.video.Ready()) && (a.filteredVideo == nil || !a.filteredVideo.ready)
 				}), func() {
 					ui.Column().Key("video-feedback").Style(
 						s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
