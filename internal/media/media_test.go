@@ -526,6 +526,72 @@ func TestAudioAnalysisPublishesOpeningWave(t *testing.T) {
 	}
 }
 
+func TestParallelAudioAnalysisMatchesSequential(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg CLI is used to generate the long analysis fixture")
+	}
+	path := filepath.Join(t.TempDir(), "long-voicing.wav")
+	out, err := exec.Command(ffmpeg, "-v", "error", "-f", "lavfi", "-i",
+		"aevalsrc='if(lt(mod(t,4),3),0.2*sin(2*PI*180*t),0)':s=8000:d=40", path).CombinedOutput()
+	if err != nil {
+		t.Fatalf("fixture: %v: %s", err, out)
+	}
+	previous := analysisParallelAfter
+	t.Cleanup(func() { analysisParallelAfter = previous })
+	for _, settings := range []timeline.Settings{
+		{MinPause: 200_000, Before: 65_000, After: 80_000, BreathMargin: 7},
+		{Threshold: -40, Before: 65_000, After: 80_000},
+	} {
+		analysisParallelAfter = int64(24 * time.Hour)
+		sequential, err := AnalyzeAudio(t.Context(), path, settings, discardProgress, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		analysisParallelAfter = 0
+		parallel, err := AnalyzeAudio(t.Context(), path, settings, discardProgress, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sequential.Info != parallel.Info || sequential.Automatic != parallel.Automatic {
+			t.Fatalf("settings %+v: metadata differs: %+v / %+v", settings, sequential.Info, parallel.Info)
+		}
+		if !reflect.DeepEqual(sequential.Peaks, parallel.Peaks) {
+			t.Fatalf("settings %+v: peaks differ: %d / %d", settings, len(sequential.Peaks), len(parallel.Peaks))
+		}
+		if !reflect.DeepEqual(sequential.PauseWindows, parallel.PauseWindows) {
+			t.Fatalf("settings %+v: pause windows differ: %d / %d", settings, len(sequential.PauseWindows), len(parallel.PauseWindows))
+		}
+		if len(sequential.Clips) != len(parallel.Clips) {
+			t.Fatalf("settings %+v: clips differ:\nsequential: %v\nparallel: %v", settings, sequential.Clips, parallel.Clips)
+		}
+		for i := range sequential.Clips {
+			left, right := sequential.Clips[i], parallel.Clips[i]
+			if left.Keep != right.Keep || abs64(left.Start-right.Start) > 1000 || abs64(left.End-right.End) > 1000 {
+				t.Fatalf("settings %+v: clips differ:\nsequential: %v\nparallel: %v", settings, sequential.Clips, parallel.Clips)
+			}
+		}
+	}
+	pauseSettings := timeline.Settings{MinPause: 200_000, Before: 65_000, After: 80_000, BreathMargin: 7}
+	analysis, err := AnalyzeAudio(t.Context(), path, pauseSettings, discardProgress, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved := pauseSettings
+	resolved.Threshold = analysis.Automatic
+	clips, err := ClipsFromPauseWindows(t.Context(), analysis.Info, analysis.PauseWindows, resolved)
+	if err != nil || !reflect.DeepEqual(clips, analysis.Clips) {
+		t.Fatalf("cached pause windows changed clips: %v, %v", clips, err)
+	}
+}
+
+func abs64(value int64) int64 {
+	if value < 0 {
+		return -value
+	}
+	return value
+}
+
 func TestAutomaticDetectionUsesAllChannels(t *testing.T) {
 	for _, tt := range []struct {
 		name             string
@@ -1156,7 +1222,7 @@ func TestEdgeGuards(t *testing.T) {
 	if got := fraction(10, 0); got != 0 || math.IsNaN(got) {
 		t.Fatalf("fraction with zero total = %v", got)
 	}
-	windows := []pauseWindow{{pitch: 0}, {pitch: 0}, {pitch: 0}, {pitch: 0}}
+	windows := []PauseWindow{{Pitch: 0}, {Pitch: 0}, {Pitch: 0}, {Pitch: 0}}
 	if sustainedPitch(windows, 1) {
 		t.Fatal("sustainedPitch must return false when pitch is zero")
 	}

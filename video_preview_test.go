@@ -169,7 +169,7 @@ func BenchmarkNativeVideoSeek(b *testing.B) {
 		}
 		a := &app{
 			opts: defaultFilterOptions(), assets: []*asset{item}, selected: item,
-			previewState: previewState{player: active, video: active, videoNext: next},
+			previewState: previewState{player: active, video: active, videoPreloads: []videoPreload{{player: next}}},
 		}
 		view := ui.NewTester(a.view, 1180, 790)
 		a.previewChanged()
@@ -210,14 +210,15 @@ func BenchmarkNativeVideoSeek(b *testing.B) {
 			next.Pause()
 			active.SetMuted(false)
 			next.SetMuted(true)
-			a.player, a.video, a.videoNext = active, active, next
-			a.videoNextAt = 0
+			a.player, a.video = active, active
+			a.videoPreloads = []videoPreload{{player: next}}
 			a.previewChanged()
 			view.Frame()
 			active.Seek(5500 * time.Millisecond)
 			wait(b, false)
 			next.Seek(8 * time.Second)
-			a.videoNextAt = 8 * timeline.Second
+			a.videoPreloads[0].target = 8 * timeline.Second
+			a.videoPreloads[0].phase = videoPreloadReady
 			deadline := time.Now().Add(time.Second)
 			for !next.Ready() && time.Now().Before(deadline) {
 				view.Frame()
@@ -481,22 +482,39 @@ func TestVideoPreviewPreloadsNextRetainedClip(t *testing.T) {
 	next.Pause()
 	next.SetMuted(true)
 	a := &app{assets: []*asset{item}, selected: item, opts: defaultFilterOptions(), previewState: previewState{
-		player: active, video: active, videoNext: next,
+		player: active, video: active, videoPreloads: []videoPreload{{player: next}},
 	}}
 	view := ui.NewTester(a.view, 1180, 790)
 	view.Frame()
-	a.preloadVideoNext(500_000)
-	if !slices.Equal(nextDecoder.seeks, []time.Duration{2 * time.Second}) || a.videoNextAt != 2*timeline.Second {
-		t.Fatalf("next player was not preloaded at the retained clip: %v, %d", nextDecoder.seeks, a.videoNextAt)
+	a.preloadVideoPreloads(500_000)
+	if !slices.Equal(nextDecoder.seeks, []time.Duration{2 * time.Second}) || a.videoPreloads[0].target != 2*timeline.Second {
+		t.Fatalf("next player was not preloaded at the retained clip: %v, %+v", nextDecoder.seeks, a.videoPreloads)
 	}
+	a.videoPreloads[0].phase = videoPreloadReady
 	if !a.switchVideoPreview(2 * timeline.Second) {
 		t.Fatal("preloaded player was not adopted at the cut")
 	}
-	if a.player != next || a.video != next || a.videoNext != active || a.videoNextAt != 0 {
-		t.Fatalf("unexpected player swap: player=%p video=%p next=%p at=%d", a.player, a.video, a.videoNext, a.videoNextAt)
+	if a.player != next || a.video != next || len(a.videoPreloads) != 1 || a.videoPreloads[0].player != active {
+		t.Fatalf("unexpected player swap: player=%p video=%p preloads=%+v", a.player, a.video, a.videoPreloads)
 	}
 	if next.Muted() || !active.Muted() {
 		t.Fatal("audio was not moved from the old player to the new one")
+	}
+}
+
+func TestVideoPreviewQueuesMultipleUpcomingTargets(t *testing.T) {
+	clips := []timeline.Clip{
+		{Span: timeline.Span{End: timeline.Second}, Keep: true},
+		{Span: timeline.Span{Start: timeline.Second, End: 2 * timeline.Second}},
+		{Span: timeline.Span{Start: 2 * timeline.Second, End: 3 * timeline.Second}, Keep: true},
+		{Span: timeline.Span{Start: 3 * timeline.Second, End: 4 * timeline.Second}},
+		{Span: timeline.Span{Start: 4 * timeline.Second, End: 5 * timeline.Second}, Keep: true},
+		{Span: timeline.Span{Start: 5 * timeline.Second, End: 6 * timeline.Second}},
+		{Span: timeline.Span{Start: 6 * timeline.Second, End: 7 * timeline.Second}, Keep: true},
+	}
+	got := upcomingVideoTargets(clips, 500_000, 2)
+	if !slices.Equal(got, []int64{2 * timeline.Second, 4 * timeline.Second}) {
+		t.Fatalf("upcoming targets = %v", got)
 	}
 }
 

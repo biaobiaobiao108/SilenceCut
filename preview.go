@@ -21,12 +21,35 @@ type previewState struct {
 	previewWarning            string
 	player                    player
 	video                     *ui.VideoPlayer
-	videoNext                 *ui.VideoPlayer
-	videoNextAt               int64
+	videoPreloads             []videoPreload
 	previewIssue              string
 	previewCancel             context.CancelFunc
 	previewSince, videoSeekAt time.Time
 	wasPlaying                bool
+}
+
+const (
+	// Short retained clips need more than one seek in flight before their cut.
+	videoPreloadCount = 2
+	videoPrimeAhead   = 50 * time.Millisecond
+	videoPrimeSettle  = 80 * time.Millisecond
+	videoPrimeTimeout = 3 * time.Second
+)
+
+type videoPreloadPhase uint8
+
+const (
+	videoPreloadIdle videoPreloadPhase = iota
+	videoPreloadPriming
+	videoPreloadSettling
+	videoPreloadReady
+)
+
+type videoPreload struct {
+	player *ui.VideoPlayer
+	target int64
+	phase  videoPreloadPhase
+	since  time.Time
 }
 
 func (a *app) closePreview() {
@@ -43,10 +66,12 @@ func (a *app) closePreview() {
 	if a.video != nil && active != player(a.video) {
 		a.video.Close()
 	}
-	if a.videoNext != nil && a.videoNext != a.video && active != player(a.videoNext) {
-		a.videoNext.Close()
+	for i := range a.videoPreloads {
+		if a.videoPreloads[i].player != nil {
+			a.videoPreloads[i].player.Close()
+		}
 	}
-	a.player, a.video, a.videoNext, a.videoNextAt, a.previewIssue = nil, nil, nil, 0, ""
+	a.player, a.video, a.videoPreloads, a.previewIssue = nil, nil, nil, ""
 	a.previewChanged()
 	a.previewWarning = ""
 	a.previewSince, a.videoSeekAt = time.Time{}, time.Time{}
@@ -130,37 +155,45 @@ func (a *app) startPreview(item *asset, clips []timeline.Clip, playAfterLoad boo
 				p.Close()
 			}
 		} else if videoPlayer != nil && !a.originalPreview && slices.ContainsFunc(clips, func(clip timeline.Clip) bool { return !clip.Keep }) {
-			a.loadVideoNext(seq, path, file)
+			a.loadVideoPreloads(seq, path, file)
 		}
 	})
 }
 
-func (a *app) loadVideoNext(seq int, path string, file os.FileInfo) {
+func (a *app) loadVideoPreloads(seq int, path string, file os.FileInfo) {
 	a.async(func() {
 		if err := checkPreviewSource(path, file); err != nil {
 			return
 		}
-		next, err := video.Open(path)
-		if err != nil {
-			return
+		players := make([]*ui.VideoPlayer, 0, videoPreloadCount)
+		for len(players) < videoPreloadCount {
+			player, err := video.Open(path)
+			if err != nil {
+				break
+			}
+			players = append(players, player)
 		}
 		adopted := false
 		mygo.RunOnMain(func() {
-			if a.closing || seq != a.previewSeq || a.video == nil || a.player != a.video || a.videoNext != nil {
+			if a.closing || seq != a.previewSeq || a.video == nil || a.player != a.video || len(a.videoPreloads) != 0 {
 				return
 			}
 			if err := checkPreviewSource(path, file); err != nil {
 				return
 			}
 			adopted = true
-			next.Pause()
-			next.SetMuted(true)
-			a.videoNext = next
+			for _, player := range players {
+				player.Pause()
+				player.SetMuted(true)
+				a.videoPreloads = append(a.videoPreloads, videoPreload{player: player})
+			}
 			a.previewChanged()
-			a.preloadVideoNext(a.position)
+			a.preloadVideoPreloads(a.position)
 		})
 		if !adopted {
-			next.Close()
+			for _, player := range players {
+				player.Close()
+			}
 		}
 	})
 }
@@ -181,11 +214,7 @@ func (a *app) seek(position int64) {
 		return
 	}
 	a.position = max(0, min(position, a.selected.info.Duration))
-	a.videoNextAt = 0
-	if a.videoNext != nil {
-		a.videoNext.Pause()
-		a.videoNext.SetMuted(true)
-	}
+	a.resetVideoPreloads()
 	if a.player == nil || a.video != nil && !a.video.Ready() {
 		return
 	}
@@ -236,44 +265,124 @@ func (a *app) togglePlay() {
 	a.followPlayhead()
 	a.player.Play()
 	a.wasPlaying = a.player.Playing()
-	a.preloadVideoNext(target)
+	a.preloadVideoPreloads(target)
 }
 
-func (a *app) preloadVideoNext(at int64) {
-	// Park a muted second system player at the next retained clip so the cut
-	// swaps players instead of waiting for a native seek.
-	if a.videoNext == nil || a.video == nil || a.player != a.video || a.originalPreview {
+func (a *app) resetVideoPreloads() {
+	for i := range a.videoPreloads {
+		preload := &a.videoPreloads[i]
+		if preload.player != nil {
+			preload.player.Pause()
+			preload.player.SetMuted(true)
+		}
+		preload.target, preload.phase, preload.since = 0, videoPreloadIdle, time.Time{}
+	}
+}
+
+func (a *app) preloadVideoPreloads(at int64) {
+	if len(a.videoPreloads) == 0 || a.video == nil || a.player != a.video || a.originalPreview {
 		return
 	}
-	cut, ok := upcomingVideoCut(a.selected.history.Clips, at)
-	if !ok {
+	targets := upcomingVideoTargets(a.selected.history.Clips, at, len(a.videoPreloads))
+	for _, target := range targets {
+		found := slices.IndexFunc(a.videoPreloads, func(preload videoPreload) bool {
+			return preload.player != nil && preload.player.Err() == nil && preload.target == target
+		})
+		if found >= 0 {
+			continue
+		}
+		free := slices.IndexFunc(a.videoPreloads, func(preload videoPreload) bool {
+			return preload.player == nil || preload.phase == videoPreloadIdle
+		})
+		if free < 0 {
+			continue
+		}
+		preload := &a.videoPreloads[free]
+		if preload.player == nil {
+			continue
+		}
+		a.queueVideoPreload(preload, target)
+	}
+	for i := range a.videoPreloads {
+		preload := &a.videoPreloads[i]
+		if preload.target != 0 && !slices.Contains(targets, preload.target) {
+			preload.target, preload.phase, preload.since = 0, videoPreloadIdle, time.Time{}
+			preload.player.Pause()
+			preload.player.SetMuted(true)
+		}
+	}
+}
+
+func (a *app) queueVideoPreload(preload *videoPreload, target int64) {
+	if preload == nil || preload.player == nil {
 		return
 	}
-	target, ok := nextRetained(a.selected.history.Clips, cut.Start)
-	if !ok || target == a.videoNextAt {
+	preload.player.Pause()
+	preload.player.SetMuted(true)
+	preload.player.Seek(time.Duration(target) * time.Microsecond)
+	preload.target, preload.since = target, time.Now()
+	// Play through the target once, then seek back: this makes the first frame
+	// after the cut decodable without waiting for a cold GOP seek.
+	if target+videoPrimeAhead.Microseconds() >= a.selected.info.Duration {
+		preload.phase = videoPreloadSettling
 		return
 	}
-	a.videoNext.Pause()
-	a.videoNext.SetMuted(true)
-	a.videoNext.Seek(time.Duration(target) * time.Microsecond)
-	a.videoNextAt = target
+	preload.player.Play()
+	preload.phase = videoPreloadPriming
+}
+
+func (a *app) advanceVideoPreloads(now time.Time) {
+	for i := range a.videoPreloads {
+		preload := &a.videoPreloads[i]
+		if preload.player == nil || preload.player.Err() != nil {
+			continue
+		}
+		switch preload.phase {
+		case videoPreloadPriming:
+			if preload.player.Position().Microseconds() > preload.target+videoPrimeAhead.Microseconds() {
+				preload.player.Pause()
+				preload.player.Seek(time.Duration(preload.target) * time.Microsecond)
+				preload.phase, preload.since = videoPreloadSettling, now
+			} else if !preload.since.IsZero() && now.Sub(preload.since) > videoPrimeTimeout {
+				preload.player.Pause()
+				preload.player.Seek(time.Duration(preload.target) * time.Microsecond)
+				preload.phase, preload.since = videoPreloadSettling, now
+			}
+		case videoPreloadSettling:
+			if !preload.since.IsZero() && now.Sub(preload.since) >= videoPrimeSettle {
+				preload.phase = videoPreloadReady
+			}
+		}
+	}
 }
 
 func (a *app) switchVideoPreview(target int64) bool {
-	next := a.videoNext
-	if next == nil || a.video == nil || a.player != a.video || a.videoNextAt != target || next.Err() != nil {
+	if a.video == nil || a.player != a.video || a.originalPreview {
 		return false
 	}
+	index := slices.IndexFunc(a.videoPreloads, func(preload videoPreload) bool {
+		return preload.player != nil && preload.phase == videoPreloadReady &&
+			preload.target == target && preload.player.Err() == nil
+	})
+	if index < 0 {
+		return false
+	}
+	next := a.videoPreloads[index].player
+	old := a.video
 	muted := a.video.Muted()
 	a.video.Pause()
 	a.video.SetMuted(true)
 	next.Pause()
 	next.SetMuted(muted)
-	a.player, a.videoNext, a.video = next, a.video, next
-	a.videoNextAt = 0
+	a.player, a.video = next, next
+	a.videoPreloads = slices.Delete(a.videoPreloads, index, index+1)
+	a.videoPreloads = append(a.videoPreloads, videoPreload{player: old})
+	a.videoPreloads[len(a.videoPreloads)-1].phase = videoPreloadIdle
+	a.videoPreloads[len(a.videoPreloads)-1].target = 0
 	a.videoSeekAt = time.Now()
 	next.Play()
 	a.previewChanged()
+	a.preloadVideoPreloads(target)
 	return true
 }
 
@@ -297,6 +406,7 @@ func (a *app) setPreviewMode(original bool) {
 		a.scheduleRecovery()
 	}
 	a.originalPreview = original
+	a.resetVideoPreloads()
 	a.markProject()
 	if playing {
 		if _, ok := nextRetained(a.selected.history.Clips, a.position); original || ok {
@@ -381,6 +491,23 @@ func upcomingVideoCut(clips []timeline.Clip, at int64) (timeline.Span, bool) {
 	return timeline.Span{}, false
 }
 
+func upcomingVideoTargets(clips []timeline.Clip, at int64, count int) []int64 {
+	targets := make([]int64, 0, count)
+	for len(targets) < count {
+		cut, ok := upcomingVideoCut(clips, at)
+		if !ok {
+			break
+		}
+		target, ok := nextRetained(clips, cut.Start)
+		if !ok || target <= at {
+			break
+		}
+		targets = append(targets, target)
+		at = target
+	}
+	return targets
+}
+
 func (a *app) updatePlaybackPosition() bool {
 	if a.player == nil {
 		return false
@@ -434,7 +561,7 @@ func (a *app) updatePlaybackPosition() bool {
 						a.seek(target)
 					}
 					position = target
-					a.preloadVideoNext(target)
+					a.preloadVideoPreloads(target)
 				}
 			}
 		}
@@ -452,6 +579,11 @@ func (a *app) updatePlaybackPosition() bool {
 func (a *app) previewNextDelay() (time.Duration, bool) {
 	if a.player == nil && a.video == nil {
 		return 0, false
+	}
+	for _, preload := range a.videoPreloads {
+		if preload.phase == videoPreloadPriming || preload.phase == videoPreloadSettling {
+			return previewTickInterval, true
+		}
 	}
 	if a.video != nil {
 		if !a.video.Ready() {
@@ -472,11 +604,18 @@ func (a *app) previewNextDelay() (time.Duration, bool) {
 
 func (a *app) previewTickOnce() {
 	now := time.Now()
-	if a.videoNext != nil && a.videoNext.Err() != nil {
-		next := a.videoNext
-		a.videoNext, a.videoNextAt = nil, 0
-		next.Close()
+	a.advanceVideoPreloads(now)
+	for i := len(a.videoPreloads) - 1; i >= 0; i-- {
+		preload := a.videoPreloads[i]
+		if preload.player == nil || preload.player.Err() == nil {
+			continue
+		}
+		preload.player.Close()
+		a.videoPreloads = slices.Delete(a.videoPreloads, i, i+1)
 		a.previewChanged()
+	}
+	if a.selected != nil {
+		a.preloadVideoPreloads(a.position)
 	}
 	if a.video != nil {
 		var issue string

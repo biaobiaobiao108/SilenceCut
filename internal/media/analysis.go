@@ -17,10 +17,11 @@ import (
 )
 
 type AudioAnalysis struct {
-	Info      Info
-	Peaks     []timeline.Peak
-	Clips     []timeline.Clip
-	Automatic float64
+	Info         Info
+	Peaks        []timeline.Peak
+	PauseWindows []PauseWindow
+	Clips        []timeline.Clip
+	Automatic    float64
 }
 
 const (
@@ -57,6 +58,22 @@ func AnalyzeAudioChoice(ctx context.Context, path string, settings timeline.Sett
 	return analyzeAudio(ctx, path, true, &settings, progress, preview, audio)
 }
 
+// ClipsFromPauseWindows resolves threshold changes without decoding the source again.
+func ClipsFromPauseWindows(ctx context.Context, info Info, windows []PauseWindow, settings timeline.Settings) ([]timeline.Clip, error) {
+	if settings.MinPause <= 0 {
+		return nil, errors.New("停顿窗口设置无效")
+	}
+	limit := sampleIndex(info.Duration, info.Rate)
+	if len(windows) == 0 || limit <= 0 {
+		return nil, errors.New("停顿窗口数据无效")
+	}
+	expected := (limit + int64((info.Rate+39)/40) - 1) / int64((info.Rate+39)/40)
+	if int64(len(windows)) != expected {
+		return nil, errors.New("停顿窗口数量与素材时长不符")
+	}
+	return clipsFromPauseWindows(ctx, info, limit, slices.Clone(windows), settings)
+}
+
 func analyzeAudio(ctx context.Context, path string, waveform bool, settings *timeline.Settings, progress Progress, preview func(Info, []timeline.Peak), audio AudioChoice) (AudioAnalysis, error) {
 	started := time.Now()
 	token, release, err := mediaCancellation(ctx)
@@ -73,6 +90,15 @@ func analyzeAudio(ctx context.Context, path string, waveform bool, settings *tim
 	if limit <= 0 || info.Rate <= 0 || info.Channels <= 0 ||
 		limit > int64(maxWaveformBins)*timeline.PeakSamples {
 		return AudioAnalysis{}, errors.New("素材时长或采样率超出波形处理范围")
+	}
+	if settings != nil && settings.MinPause > 0 {
+		windowSize := int64((info.Rate + 39) / 40)
+		if (limit+windowSize-1)/windowSize > maxPauseWindows {
+			return AudioAnalysis{}, errors.New("素材时长超出停顿分析范围")
+		}
+	}
+	if chunks := parallelAudioChunks(info, limit, preview != nil); len(chunks) > 0 {
+		return analyzeAudioParallel(ctx, in, path, token, info, limit, waveform, settings, progress, preview, audio, chunks)
 	}
 
 	var peaks []timeline.Peak
@@ -162,6 +188,7 @@ func analyzeAudio(ctx context.Context, path string, waveform bool, settings *tim
 			resolved.Threshold = result.Automatic
 		}
 		result.Clips, err = pauses.clips(ctx, resolved)
+		result.PauseWindows = pauses.windows
 	}
 	if quiet != nil {
 		result.Clips = quiet.clips(*settings)
@@ -255,11 +282,15 @@ func (d *quietDetector) add(start int64, pcm []float32) {
 }
 
 func (d *quietDetector) clips(settings timeline.Settings) []timeline.Clip {
+	return timeline.Filter(d.info.Duration, d.silence(), settings)
+}
+
+func (d *quietDetector) silence() []timeline.Span {
 	end := max(d.cursor, d.limit)
 	d.quiet += end - d.cursor
 	d.cursor = end
-	d.finishQuiet(d.info.Duration)
-	return timeline.Filter(d.info.Duration, d.gaps, settings)
+	d.finishQuiet(d.time(end))
+	return d.gaps
 }
 
 func (d *quietDetector) finishQuiet(end int64) {

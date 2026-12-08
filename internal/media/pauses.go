@@ -7,9 +7,9 @@ import (
 	"silencecut/internal/timeline"
 )
 
-type pauseWindow struct {
-	level, voicedLevel, peak float32
-	pitch                    int
+type PauseWindow struct {
+	Level, VoicedLevel, Peak float32
+	Pitch                    int
 }
 
 type pauseDetector struct {
@@ -18,7 +18,7 @@ type pauseDetector struct {
 	limit, cursor      int64
 	buffer             []float32
 	pitch              []float64
-	windows            []pauseWindow
+	windows            []PauseWindow
 }
 
 func newPauseDetector(info Info, limit int64) *pauseDetector {
@@ -47,7 +47,7 @@ func (d *pauseDetector) consume(ctx context.Context, count int64, pcm []float32)
 		count -= width
 		if d.cursor%int64(d.windowSize) == 0 || d.cursor == d.limit {
 			if pcm == nil && offset == 0 {
-				d.windows = append(d.windows, pauseWindow{level: -120, voicedLevel: -120, peak: -120})
+				d.windows = append(d.windows, PauseWindow{Level: -120, VoicedLevel: -120, Peak: -120})
 			} else {
 				d.windows = append(d.windows, describePauseWindow(d.buffer[:(offset+int(width))*channels],
 					d.pitch, d.info.Rate, d.stride, channels))
@@ -86,11 +86,11 @@ func (d *pauseDetector) clips(ctx context.Context, settings timeline.Settings) (
 	var gaps []timeline.Span
 	start := 0
 	for i, window := range windows {
-		pause := window.peak < float32(settings.Threshold)
+		pause := window.Peak < float32(settings.Threshold)
 		if hasVoice {
-			voice := window.voicedLevel >= clearVoice ||
-				window.voicedLevel >= voiceFloor && sustainedPitch(windows, i)
-			pause = !voice && window.level < breathLimit
+			voice := window.VoicedLevel >= clearVoice ||
+				window.VoicedLevel >= voiceFloor && sustainedPitch(windows, i)
+			pause = !voice && window.Level < breathLimit
 		}
 		if !pause {
 			if at(i)-at(start) >= minimum {
@@ -105,8 +105,8 @@ func (d *pauseDetector) clips(ctx context.Context, settings timeline.Settings) (
 	return timeline.Filter(info.Duration, gaps, settings), nil
 }
 
-func describePauseWindow(pcm []float32, pitch []float64, rate, stride, channels int) pauseWindow {
-	result := pauseWindow{level: -120, voicedLevel: -120, peak: -120}
+func describePauseWindow(pcm []float32, pitch []float64, rate, stride, channels int) PauseWindow {
+	result := PauseWindow{Level: -120, VoicedLevel: -120, Peak: -120}
 	samples := len(pcm) / channels
 	pitch = pitch[:samples/stride]
 	for ch := range channels {
@@ -120,9 +120,9 @@ func describePauseWindow(pcm []float32, pitch []float64, rate, stride, channels 
 			continue
 		}
 		level := float32(10 * math.Log10(energy/float64(samples)))
-		result.level = max(result.level, level)
-		result.peak = max(result.peak, float32(20*math.Log10(peak)))
-		if level <= result.voicedLevel || level < -95 {
+		result.Level = max(result.Level, level)
+		result.Peak = max(result.Peak, float32(20*math.Log10(peak)))
+		if level <= result.VoicedLevel || level < -95 {
 			continue
 		}
 		// Average adjacent samples so high-frequency turbulence does not dominate correlation.
@@ -144,7 +144,7 @@ func describePauseWindow(pcm []float32, pitch []float64, rate, stride, channels 
 			pitch[i] -= mean
 		}
 		if hz := pitchFrequency(pitch, rate/stride); hz > 0 {
-			result.voicedLevel, result.pitch = level, hz
+			result.VoicedLevel, result.Pitch = level, hz
 		}
 	}
 	return result
@@ -175,15 +175,15 @@ func pitchFrequency(samples []float64, rate int) int {
 	return 0
 }
 
-func sustainedPitch(windows []pauseWindow, i int) bool {
+func sustainedPitch(windows []PauseWindow, i int) bool {
 	// Require sustained pitch so isolated peaks in breaths and room noise do not qualify.
-	hz := windows[i].pitch
+	hz := windows[i].Pitch
 	if hz == 0 {
 		return false
 	}
 	matches := 0
 	for j := max(0, i-2); j < min(len(windows), i+3); j++ {
-		other := windows[j].pitch
+		other := windows[j].Pitch
 		if j != i && other*5 >= hz*4 && other*4 <= hz*5 {
 			matches++
 		}
@@ -191,13 +191,13 @@ func sustainedPitch(windows []pauseWindow, i int) bool {
 	return matches >= 2
 }
 
-func speechLevel(windows []pauseWindow, fallback float64) (float32, bool) {
+func speechLevel(windows []PauseWindow, fallback float64) (float32, bool) {
 	const lowest, highest = -96, 12
 	var bins [highest - lowest + 1]int
 	var count int
 	for _, window := range windows {
-		if window.voicedLevel >= float32(max(-95, fallback-12)) {
-			bin := int(math.Round(float64(window.voicedLevel)))
+		if window.VoicedLevel >= float32(max(-95, fallback-12)) {
+			bin := int(math.Round(float64(window.VoicedLevel)))
 			bins[min(highest, max(lowest, bin))-lowest]++
 			count++
 		}

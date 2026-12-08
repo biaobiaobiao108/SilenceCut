@@ -84,6 +84,7 @@ type asset struct {
 	file          os.FileInfo
 	info          media.Info
 	peaks         []timeline.Peak
+	pauseWindows  []media.PauseWindow
 	waveform      timeline.Waveform
 	pendingWave   *analysisWave
 	waveRevision  uint64
@@ -716,13 +717,35 @@ func (item *asset) filterWithCache(ctx context.Context, opts filterOptions, upda
 	var clips []timeline.Clip
 	info := item.info
 	if reload {
-		analysis, err = media.AnalyzeAudioChoice(ctx, item.path, settings, update, preview, audio)
+		loaded := false
+		if cache != nil {
+			if cached, ok := cache.loadAnalysis(item.path, stampOf(before), audio); ok && len(cached.Peaks) > 0 {
+				analysis = cached
+				analysis.Automatic = timeline.AutomaticThreshold(cached.Peaks)
+				resolved := settings
+				if settings.MinPause > 0 && len(cached.PauseWindows) > 0 {
+					resolved.Threshold = analysis.Automatic
+					analysis.Clips, err = media.ClipsFromPauseWindows(ctx, cached.Info, cached.PauseWindows, resolved)
+				}
+				loaded = err == nil && settings.MinPause > 0 && len(cached.PauseWindows) > 0
+				if loaded {
+					update(1)
+				}
+			}
+		}
+		if !loaded {
+			analysis, err = media.AnalyzeAudioChoice(ctx, item.path, settings, update, preview, audio)
+		}
 		info, clips = analysis.Info, analysis.Clips
 		if settings.MinPause > 0 {
 			settings.Threshold = analysis.Automatic
 		}
 	} else {
-		clips, err = media.DetectChoice(ctx, item.path, settings, update, audio)
+		if settings.MinPause > 0 && len(item.pauseWindows) > 0 {
+			clips, err = media.ClipsFromPauseWindows(ctx, item.info, item.pauseWindows, settings)
+		} else {
+			clips, err = media.DetectChoice(ctx, item.path, settings, update, audio)
+		}
 	}
 	if err != nil {
 		return err
@@ -742,12 +765,10 @@ func (item *asset) filterWithCache(ctx context.Context, opts filterOptions, upda
 		return err
 	}
 	if reload && cache != nil {
-		if err := cache.store(item.path, stampOf(before), media.AudioChoiceFor(analysis.Info), analysis.Info, analysis.Peaks); err != nil {
-			log.Printf("无法写入波形缓存: %v", err)
-		}
+		cache.storeAsync(item.path, stampOf(before), media.AudioChoiceFor(analysis.Info), analysis.Info, analysis.Peaks, analysis.PauseWindows)
 	}
 	if reload {
-		item.info, item.peaks, item.automatic = info, analysis.Peaks, analysis.Automatic
+		item.info, item.peaks, item.pauseWindows, item.automatic = info, analysis.Peaks, analysis.PauseWindows, analysis.Automatic
 		item.waveform = wave
 	}
 	item.file, item.settings, item.filtered = after, settings, clips

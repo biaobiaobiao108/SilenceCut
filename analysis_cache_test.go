@@ -15,13 +15,17 @@ func TestAnalysisCacheRoundTrip(t *testing.T) {
 	dir, source, file, info := analysisCacheFixture(t)
 	audio := media.AudioChoice{Track: 2, ID: 7}
 	peaks := []timeline.Peak{{Min: -1200, Max: 1400}, {Min: -32768, Max: 32767}, {Max: 900}}
+	windows := []media.PauseWindow{
+		{Level: -42.5, VoicedLevel: -48.25, Peak: -30.5, Pitch: 180},
+		{Level: -80, VoicedLevel: -90, Peak: -75},
+	}
 	cache := newAnalysisCache(dir)
-	if err := cache.store(source, stampOf(file), audio, info, peaks); err != nil {
+	if err := cache.storeAnalysis(source, stampOf(file), audio, info, peaks, windows); err != nil {
 		t.Fatal(err)
 	}
-	gotInfo, gotPeaks, ok := cache.load(source, stampOf(file), audio)
-	if !ok || gotInfo != info || !slices.Equal(gotPeaks, peaks) {
-		t.Fatalf("cache round trip = %+v, %+v, %t", gotInfo, gotPeaks, ok)
+	got, ok := cache.loadAnalysis(source, stampOf(file), audio)
+	if !ok || got.Info != info || !slices.Equal(got.Peaks, peaks) || !slices.Equal(got.PauseWindows, windows) {
+		t.Fatalf("cache round trip = %+v, %t", got, ok)
 	}
 }
 

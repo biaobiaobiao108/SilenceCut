@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -24,13 +25,14 @@ import (
 )
 
 const (
-	analysisCacheVersion = 1
-	analysisCacheMagic   = "SCWAVE1\n"
+	analysisCacheVersion = 2
+	analysisCacheMagic   = "SCWAVE2\n"
 	// Keep corrupt cache files from triggering unbounded allocation.
-	maxAnalysisCachePeaks = 16 * 1024 * 1024
-	maxAnalysisCacheFile  = int64(maxAnalysisCachePeaks*4 + 1<<20 + sha256.Size)
-	analysisCacheLimit    = int64(512 << 20)
-	analysisCacheTempAge  = 24 * time.Hour
+	maxAnalysisCachePeaks   = 16 * 1024 * 1024
+	maxAnalysisCacheWindows = 8 * 1024 * 1024
+	maxAnalysisCacheFile    = int64(maxAnalysisCachePeaks*4 + maxAnalysisCacheWindows*16 + 1<<20 + sha256.Size)
+	analysisCacheLimit      = int64(512 << 20)
+	analysisCacheTempAge    = 24 * time.Hour
 )
 
 type analysisCache struct {
@@ -45,6 +47,7 @@ type analysisCacheHeader struct {
 	Audio   analysisCacheAudio `json:"audio"`
 	Info    media.Info         `json:"media"`
 	Peaks   int                `json:"peaks"`
+	Windows int                `json:"windows,omitempty"`
 }
 
 type analysisCacheAudio struct {
@@ -70,81 +73,118 @@ func (c *analysisCache) waveform(ctx context.Context, path string, file os.FileI
 	}
 	info, peaks, err := media.WaveformChoice(ctx, path, progress, audio)
 	if err == nil {
-		if cacheErr := c.store(path, stampOf(file), audio, info, peaks); cacheErr != nil {
-			log.Printf("无法写入波形缓存: %v", cacheErr)
-		}
+		c.storeAsync(path, stampOf(file), audio, info, peaks, nil)
 	}
 	return info, peaks, err
 }
 
 func (c *analysisCache) load(path string, source sourceStamp, audio media.AudioChoice) (media.Info, []timeline.Peak, bool) {
+	analysis, ok := c.loadAnalysis(path, source, audio)
+	return analysis.Info, analysis.Peaks, ok
+}
+
+func (c *analysisCache) loadAnalysis(path string, source sourceStamp, audio media.AudioChoice) (media.AudioAnalysis, bool) {
 	if c == nil {
-		return media.Info{}, nil, false
+		return media.AudioAnalysis{}, false
 	}
 	f, err := os.Open(c.file(path))
 	if err != nil {
-		return media.Info{}, nil, false
+		return media.AudioAnalysis{}, false
 	}
 	defer f.Close()
 	stat, err := f.Stat()
 	if err != nil || stat.Size() <= int64(len(analysisCacheMagic)+4+sha256.Size) || stat.Size() > maxAnalysisCacheFile {
-		return media.Info{}, nil, false
+		return media.AudioAnalysis{}, false
 	}
 	digest := sha256.New()
 	magic := make([]byte, len(analysisCacheMagic))
 	if _, err := io.ReadFull(f, magic); err != nil || string(magic) != analysisCacheMagic {
-		return media.Info{}, nil, false
+		return media.AudioAnalysis{}, false
 	}
 	digest.Write(magic)
 	var headerSize uint32
 	if err := binary.Read(f, binary.LittleEndian, &headerSize); err != nil || headerSize == 0 || headerSize > 1<<20 {
-		return media.Info{}, nil, false
+		return media.AudioAnalysis{}, false
 	}
 	if err := binary.Write(digest, binary.LittleEndian, headerSize); err != nil {
-		return media.Info{}, nil, false
+		return media.AudioAnalysis{}, false
 	}
 	headerBytes := make([]byte, headerSize)
 	if _, err := io.ReadFull(f, headerBytes); err != nil {
-		return media.Info{}, nil, false
+		return media.AudioAnalysis{}, false
 	}
 	digest.Write(headerBytes)
 	var header analysisCacheHeader
 	if err := json.Unmarshal(headerBytes, &header); err != nil || header.Version != analysisCacheVersion ||
 		header.Source != source || header.Audio != cacheAudio(audio) || !validCachedInfo(header.Info) ||
-		header.Peaks <= 0 || header.Peaks > maxAnalysisCachePeaks {
-		return media.Info{}, nil, false
+		header.Peaks <= 0 || header.Peaks > maxAnalysisCachePeaks ||
+		header.Windows < 0 || header.Windows > maxAnalysisCacheWindows {
+		return media.AudioAnalysis{}, false
 	}
 	peakBytes := int64(header.Peaks) * 4
+	windowBytes := int64(header.Windows) * 16
 	consumed := int64(len(analysisCacheMagic)) + 4 + int64(headerSize)
-	if stat.Size() != consumed+peakBytes+sha256.Size {
-		return media.Info{}, nil, false
+	if stat.Size() != consumed+peakBytes+windowBytes+sha256.Size {
+		return media.AudioAnalysis{}, false
 	}
 	raw := make([]byte, peakBytes)
 	if _, err := io.ReadFull(f, raw); err != nil {
-		return media.Info{}, nil, false
+		return media.AudioAnalysis{}, false
 	}
 	digest.Write(raw)
+	windowRaw := make([]byte, windowBytes)
+	if _, err := io.ReadFull(f, windowRaw); err != nil {
+		return media.AudioAnalysis{}, false
+	}
+	digest.Write(windowRaw)
 	checksum := make([]byte, sha256.Size)
 	if _, err := io.ReadFull(f, checksum); err != nil || !bytes.Equal(checksum, digest.Sum(nil)) {
-		return media.Info{}, nil, false
+		return media.AudioAnalysis{}, false
 	}
 	peaks := make([]timeline.Peak, header.Peaks)
 	for i := range peaks {
 		peaks[i].Min = int16(binary.LittleEndian.Uint16(raw[i*4:]))
 		peaks[i].Max = int16(binary.LittleEndian.Uint16(raw[i*4+2:]))
 	}
-	return header.Info, peaks, true
+	windows := make([]media.PauseWindow, header.Windows)
+	for i := range windows {
+		window := windowRaw[i*16:]
+		windows[i] = media.PauseWindow{
+			Level:       math.Float32frombits(binary.LittleEndian.Uint32(window)),
+			VoicedLevel: math.Float32frombits(binary.LittleEndian.Uint32(window[4:])),
+			Peak:        math.Float32frombits(binary.LittleEndian.Uint32(window[8:])),
+			Pitch:       int(int32(binary.LittleEndian.Uint32(window[12:]))),
+		}
+	}
+	return media.AudioAnalysis{Info: header.Info, Peaks: peaks, PauseWindows: windows}, true
 }
 
 func (c *analysisCache) store(path string, source sourceStamp, audio media.AudioChoice, info media.Info, peaks []timeline.Peak) error {
+	return c.storeAnalysis(path, source, audio, info, peaks, nil)
+}
+
+func (c *analysisCache) storeAsync(path string, source sourceStamp, audio media.AudioChoice, info media.Info, peaks []timeline.Peak, windows []media.PauseWindow) {
+	if c == nil {
+		return
+	}
+	go func() {
+		if err := c.storeAnalysis(path, source, audio, info, peaks, windows); err != nil {
+			log.Printf("无法写入分析缓存: %v", err)
+		}
+	}()
+}
+
+func (c *analysisCache) storeAnalysis(path string, source sourceStamp, audio media.AudioChoice, info media.Info, peaks []timeline.Peak, windows []media.PauseWindow) error {
 	if c == nil {
 		return nil
 	}
-	if !validCachedInfo(info) || len(peaks) == 0 || len(peaks) > maxAnalysisCachePeaks {
+	if !validCachedInfo(info) || len(peaks) == 0 || len(peaks) > maxAnalysisCachePeaks ||
+		len(windows) > maxAnalysisCacheWindows {
 		return errors.New("波形缓存内容无效")
 	}
 	header, err := json.Marshal(analysisCacheHeader{
-		Version: analysisCacheVersion, Source: source, Audio: cacheAudio(audio), Info: info, Peaks: len(peaks),
+		Version: analysisCacheVersion, Source: source, Audio: cacheAudio(audio), Info: info,
+		Peaks: len(peaks), Windows: len(windows),
 	})
 	if err != nil {
 		return err
@@ -178,6 +218,18 @@ func (c *analysisCache) store(path string, source sourceStamp, audio media.Audio
 			binary.LittleEndian.PutUint16(raw[i*4+2:], uint16(peak.Max))
 		}
 		_, err = w.Write(raw[:count*4])
+		at += count
+	}
+	for at := 0; err == nil && at < len(windows); {
+		count := min(len(windows)-at, len(raw)/16)
+		for i := range count {
+			window := windows[at+i]
+			binary.LittleEndian.PutUint32(raw[i*16:], math.Float32bits(window.Level))
+			binary.LittleEndian.PutUint32(raw[i*16+4:], math.Float32bits(window.VoicedLevel))
+			binary.LittleEndian.PutUint32(raw[i*16+8:], math.Float32bits(window.Peak))
+			binary.LittleEndian.PutUint32(raw[i*16+12:], uint32(int32(window.Pitch)))
+		}
+		_, err = w.Write(raw[:count*16])
 		at += count
 	}
 	if err == nil {

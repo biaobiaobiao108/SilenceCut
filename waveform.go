@@ -3,6 +3,7 @@ package main
 import (
 	"math"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -271,9 +272,9 @@ func (a *app) timeline() {
 							return 0
 						}), ui.Animate(opacityMotion))
 					}
-					if a.videoNext != nil {
-						// Keep the preloaded player attached while hidden so its paused seek completes.
-						ui.Video(a.videoNext).Fit(ui.Contain).Key("video-next").Style(
+					for i := range a.videoPreloads {
+						// Keep preloaded players attached while hidden so their seeks decode frames.
+						ui.Video(a.videoPreloads[i].player).Fit(ui.Contain).Key("video-preload-"+strconv.Itoa(i)).Style(
 							s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(1), s.Height(1), s.Opacity(0),
 						)
 					}
