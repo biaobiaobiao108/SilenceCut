@@ -263,15 +263,20 @@ func (a *app) timeline() {
 		}), func() {
 			ui.Box().Key("video-preview").Style(s.Grow(1.15), s.MinHeight(120), s.Align(s.Center), s.Justify(s.Center), s.Radius(surfaceRadius), s.Background(screen), s.BorderColor(border), s.BorderWidth(1), s.Overflow(s.Clip)).Children(func() {
 				ui.DynamicOn(a.ui.previewRev.Get, func(uint64) {
-					if a.video == nil {
-						return
+					if a.video != nil {
+						ui.Video(a.video).Fit(ui.Contain).Key(a.previewSeq).Style(s.Width(s.Fill), s.Height(s.Fill), s.Opacity(func() float32 {
+							if a.video != nil && a.video.Ready() {
+								return 1
+							}
+							return 0
+						}), ui.Animate(opacityMotion))
 					}
-					ui.Video(a.video).Fit(ui.Contain).Key(a.previewSeq).Style(s.Width(s.Fill), s.Height(s.Fill), s.Opacity(func() float32 {
-						if a.video != nil && a.video.Ready() {
-							return 1
-						}
-						return 0
-					}), ui.Animate(opacityMotion))
+					if a.videoNext != nil {
+						// Keep the preloaded player attached while hidden so its paused seek completes.
+						ui.Video(a.videoNext).Fit(ui.Contain).Key("video-next").Style(
+							s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(1), s.Height(1), s.Opacity(0),
+						)
+					}
 				})
 				ui.Show(bound(a, func() bool {
 					return pending == nil && (a.video == nil || !a.video.Ready())

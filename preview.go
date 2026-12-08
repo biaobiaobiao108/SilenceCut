@@ -21,6 +21,8 @@ type previewState struct {
 	previewWarning            string
 	player                    player
 	video                     *ui.VideoPlayer
+	videoNext                 *ui.VideoPlayer
+	videoNextAt               int64
 	previewIssue              string
 	previewCancel             context.CancelFunc
 	previewSince, videoSeekAt time.Time
@@ -34,10 +36,17 @@ func (a *app) closePreview() {
 		a.previewCancel = nil
 	}
 	a.previewSeq++
-	if a.player != nil {
-		a.player.Close()
+	active := a.player
+	if active != nil {
+		active.Close()
 	}
-	a.player, a.video, a.previewIssue = nil, nil, ""
+	if a.video != nil && active != player(a.video) {
+		a.video.Close()
+	}
+	if a.videoNext != nil && a.videoNext != a.video && active != player(a.videoNext) {
+		a.videoNext.Close()
+	}
+	a.player, a.video, a.videoNext, a.videoNextAt, a.previewIssue = nil, nil, nil, 0, ""
 	a.previewChanged()
 	a.previewWarning = ""
 	a.previewSince, a.videoSeekAt = time.Time{}, time.Time{}
@@ -120,6 +129,38 @@ func (a *app) startPreview(item *asset, clips []timeline.Clip, playAfterLoad boo
 			if p != nil {
 				p.Close()
 			}
+		} else if videoPlayer != nil && !a.originalPreview && slices.ContainsFunc(clips, func(clip timeline.Clip) bool { return !clip.Keep }) {
+			a.loadVideoNext(seq, path, file)
+		}
+	})
+}
+
+func (a *app) loadVideoNext(seq int, path string, file os.FileInfo) {
+	a.async(func() {
+		if err := checkPreviewSource(path, file); err != nil {
+			return
+		}
+		next, err := video.Open(path)
+		if err != nil {
+			return
+		}
+		adopted := false
+		mygo.RunOnMain(func() {
+			if a.closing || seq != a.previewSeq || a.video == nil || a.player != a.video || a.videoNext != nil {
+				return
+			}
+			if err := checkPreviewSource(path, file); err != nil {
+				return
+			}
+			adopted = true
+			next.Pause()
+			next.SetMuted(true)
+			a.videoNext = next
+			a.previewChanged()
+			a.preloadVideoNext(a.position)
+		})
+		if !adopted {
+			next.Close()
 		}
 	})
 }
@@ -140,6 +181,11 @@ func (a *app) seek(position int64) {
 		return
 	}
 	a.position = max(0, min(position, a.selected.info.Duration))
+	a.videoNextAt = 0
+	if a.videoNext != nil {
+		a.videoNext.Pause()
+		a.videoNext.SetMuted(true)
+	}
 	if a.player == nil || a.video != nil && !a.video.Ready() {
 		return
 	}
@@ -190,6 +236,45 @@ func (a *app) togglePlay() {
 	a.followPlayhead()
 	a.player.Play()
 	a.wasPlaying = a.player.Playing()
+	a.preloadVideoNext(target)
+}
+
+func (a *app) preloadVideoNext(at int64) {
+	// Park a muted second system player at the next retained clip so the cut
+	// swaps players instead of waiting for a native seek.
+	if a.videoNext == nil || a.video == nil || a.player != a.video || a.originalPreview {
+		return
+	}
+	cut, ok := upcomingVideoCut(a.selected.history.Clips, at)
+	if !ok {
+		return
+	}
+	target, ok := nextRetained(a.selected.history.Clips, cut.Start)
+	if !ok || target == a.videoNextAt {
+		return
+	}
+	a.videoNext.Pause()
+	a.videoNext.SetMuted(true)
+	a.videoNext.Seek(time.Duration(target) * time.Microsecond)
+	a.videoNextAt = target
+}
+
+func (a *app) switchVideoPreview(target int64) bool {
+	next := a.videoNext
+	if next == nil || a.video == nil || a.player != a.video || a.videoNextAt != target || next.Err() != nil {
+		return false
+	}
+	muted := a.video.Muted()
+	a.video.Pause()
+	a.video.SetMuted(true)
+	next.Pause()
+	next.SetMuted(muted)
+	a.player, a.videoNext, a.video = next, a.video, next
+	a.videoNextAt = 0
+	a.videoSeekAt = time.Now()
+	next.Play()
+	a.previewChanged()
+	return true
 }
 
 func (a *app) prepareAudioPlayback(clips []timeline.Clip) bool {
@@ -345,8 +430,11 @@ func (a *app) updatePlaybackPosition() bool {
 				position, playing = last.Start, false
 			} else if playing {
 				if target, ok := nextRetained(clips, cutPosition); ok && target > cutPosition {
-					a.seek(target)
+					if !a.switchVideoPreview(target) {
+						a.seek(target)
+					}
 					position = target
+					a.preloadVideoNext(target)
 				}
 			}
 		}
@@ -384,6 +472,12 @@ func (a *app) previewNextDelay() (time.Duration, bool) {
 
 func (a *app) previewTickOnce() {
 	now := time.Now()
+	if a.videoNext != nil && a.videoNext.Err() != nil {
+		next := a.videoNext
+		a.videoNext, a.videoNextAt = nil, 0
+		next.Close()
+		a.previewChanged()
+	}
 	if a.video != nil {
 		var issue string
 		if err := a.video.Err(); err != nil {

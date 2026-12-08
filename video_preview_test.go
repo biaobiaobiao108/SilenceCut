@@ -144,6 +144,110 @@ func BenchmarkNativeVideoSeek(b *testing.B) {
 		p.Pause()
 		reportP95(b, latencies)
 	})
+	b.Run("playing-cut-preloaded", func(b *testing.B) {
+		active, err := video.Open(source)
+		if err != nil {
+			b.Fatal(err)
+		}
+		defer active.Close()
+		next, err := video.Open(source)
+		if err != nil {
+			b.Fatal(err)
+		}
+		defer next.Close()
+		active.Pause()
+		next.Pause()
+		next.SetMuted(true)
+		item := &asset{
+			name: "preview.mp4", path: source,
+			info: media.Info{Duration: 12 * timeline.Second, Video: true},
+			history: timeline.History{Clips: []timeline.Clip{
+				{Span: timeline.Span{End: 5_750_000}, Keep: true},
+				{Span: timeline.Span{Start: 5_750_000, End: 8_000_000}},
+				{Span: timeline.Span{Start: 8_000_000, End: 12 * timeline.Second}, Keep: true},
+			}},
+		}
+		a := &app{
+			opts: defaultFilterOptions(), assets: []*asset{item}, selected: item,
+			previewState: previewState{player: active, video: active, videoNext: next},
+		}
+		view := ui.NewTester(a.view, 1180, 790)
+		a.previewChanged()
+		view.Frame()
+		hasFrame := func(blue bool) bool {
+			view.Frame()
+			if !a.video.Ready() {
+				return false
+			}
+			image := view.Image()
+			var matches int
+			for y := image.Bounds().Min.Y; y < image.Bounds().Max.Y; y += 8 {
+				for x := image.Bounds().Min.X; x < image.Bounds().Max.X; x += 8 {
+					px := image.RGBAAt(x, y)
+					if blue && px.B > 180 && px.R < 50 || !blue && px.R > 180 && px.B < 50 {
+						matches++
+					}
+				}
+			}
+			return matches > 20
+		}
+		wait := func(b *testing.B, blue bool) {
+			b.Helper()
+			deadline := time.Now().Add(3 * time.Second)
+			for !hasFrame(blue) {
+				if err := a.video.Err(); err != nil {
+					b.Fatal(err)
+				}
+				if time.Now().After(deadline) {
+					b.Fatalf("timed out waiting for blue=%t, position=%v, ready=%t", blue, a.video.Position(), a.video.Ready())
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}
+		var latencies []time.Duration
+		for b.Loop() {
+			active.Pause()
+			next.Pause()
+			active.SetMuted(false)
+			next.SetMuted(true)
+			a.player, a.video, a.videoNext = active, active, next
+			a.videoNextAt = 0
+			a.previewChanged()
+			view.Frame()
+			active.Seek(5500 * time.Millisecond)
+			wait(b, false)
+			next.Seek(8 * time.Second)
+			a.videoNextAt = 8 * timeline.Second
+			deadline := time.Now().Add(time.Second)
+			for !next.Ready() && time.Now().Before(deadline) {
+				view.Frame()
+				time.Sleep(time.Millisecond)
+			}
+			a.position, a.videoSeekAt = 5_500_000, time.Time{}
+			active.Play()
+			deadline = time.Now().Add(3 * time.Second)
+			var started time.Time
+			for a.video != next {
+				hasFrame(false)
+				a.updatePlaybackPosition()
+				if started.IsZero() && active.Position().Microseconds() >= 5_750_000 {
+					started = time.Now()
+				}
+				if time.Now().After(deadline) {
+					b.Fatalf("filtered playback did not reach the cut, position=%v", active.Position())
+				}
+				time.Sleep(time.Millisecond)
+			}
+			if started.IsZero() {
+				started = time.Now()
+			}
+			wait(b, true)
+			latencies = append(latencies, time.Since(started))
+		}
+		active.Pause()
+		next.Pause()
+		reportP95(b, latencies)
+	})
 }
 
 func reportP95(b *testing.B, values []time.Duration) {
@@ -334,6 +438,66 @@ func (d *previewVideoDecoder) Next() (ui.VideoFrame, error) {
 func (d *previewVideoDecoder) Rewind() error {
 	d.done = false
 	return nil
+}
+
+type previewVideoSeeker struct {
+	frame image.Image
+	seeks []time.Duration
+}
+
+func (d *previewVideoSeeker) Next() (ui.VideoFrame, error) {
+	return ui.VideoFrame{Image: d.frame, Duration: time.Second}, nil
+}
+
+func (d *previewVideoSeeker) Rewind() error { return nil }
+
+func (d *previewVideoSeeker) Seek(at time.Duration) (time.Duration, error) {
+	d.seeks = append(d.seeks, at)
+	return at, nil
+}
+
+func TestVideoPreviewPreloadsNextRetainedClip(t *testing.T) {
+	item := &asset{
+		name: "口播.mp4", info: media.Info{Duration: 3 * timeline.Second, Video: true},
+		history: timeline.History{Clips: []timeline.Clip{
+			{Span: timeline.Span{End: timeline.Second}, Keep: true},
+			{Span: timeline.Span{Start: timeline.Second, End: 2 * timeline.Second}},
+			{Span: timeline.Span{Start: 2 * timeline.Second, End: 3 * timeline.Second}, Keep: true},
+		}},
+	}
+	activeDecoder := &previewVideoSeeker{frame: image.NewRGBA(image.Rect(0, 0, 16, 16))}
+	active, err := ui.NewVideoPlayer(activeDecoder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer active.Close()
+	nextDecoder := &previewVideoSeeker{frame: image.NewRGBA(image.Rect(0, 0, 16, 16))}
+	next, err := ui.NewVideoPlayer(nextDecoder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	active.Pause()
+	next.Pause()
+	next.SetMuted(true)
+	a := &app{assets: []*asset{item}, selected: item, opts: defaultFilterOptions(), previewState: previewState{
+		player: active, video: active, videoNext: next,
+	}}
+	view := ui.NewTester(a.view, 1180, 790)
+	view.Frame()
+	a.preloadVideoNext(500_000)
+	if !slices.Equal(nextDecoder.seeks, []time.Duration{2 * time.Second}) || a.videoNextAt != 2*timeline.Second {
+		t.Fatalf("next player was not preloaded at the retained clip: %v, %d", nextDecoder.seeks, a.videoNextAt)
+	}
+	if !a.switchVideoPreview(2 * timeline.Second) {
+		t.Fatal("preloaded player was not adopted at the cut")
+	}
+	if a.player != next || a.video != next || a.videoNext != active || a.videoNextAt != 0 {
+		t.Fatalf("unexpected player swap: player=%p video=%p next=%p at=%d", a.player, a.video, a.videoNext, a.videoNextAt)
+	}
+	if next.Muted() || !active.Muted() {
+		t.Fatal("audio was not moved from the old player to the new one")
+	}
 }
 
 func TestFilteredVideoAnticipatesCutBetweenUpdates(t *testing.T) {
