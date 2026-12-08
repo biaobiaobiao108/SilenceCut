@@ -261,6 +261,106 @@ func reportP95(b *testing.B, values []time.Duration) {
 	b.ReportMetric(float64(values[index-1])/float64(time.Millisecond), "p95-ms")
 }
 
+func BenchmarkLongVideoFilteredCut(b *testing.B) {
+	if os.Getenv("SILENCECUT_BENCH_PREVIEW") != "1" {
+		b.Skip("set SILENCECUT_BENCH_PREVIEW=1 to measure the platform player")
+	}
+	source := filepath.Join(b.TempDir(), "long.mp4")
+	out, err := exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+		"color=red:s=320x180:r=30:d=94", "-f", "lavfi", "-i", "color=blue:s=320x180:r=30:d=26",
+		"-filter_complex", "concat=n=2:v=1:a=0", "-c:v", "libx264", "-preset", "ultrafast",
+		"-pix_fmt", "yuv420p", "-g", "300", "-sc_threshold", "0", source).CombinedOutput()
+	if err != nil {
+		b.Fatalf("fixture: %v\n%s", err, out)
+	}
+	active, err := video.Open(source)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer active.Close()
+	next, err := video.Open(source)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer next.Close()
+	active.Pause()
+	next.Pause()
+	next.SetMuted(true)
+	s := timeline.Second
+	item := &asset{name: "long.mp4", path: source, info: media.Info{Duration: 120 * s, Video: true}, history: timeline.History{Clips: []timeline.Clip{
+		{Span: timeline.Span{End: 92 * s}, Keep: true},
+		{Span: timeline.Span{Start: 92 * s, End: 94 * s}},
+		{Span: timeline.Span{Start: 94 * s, End: 120 * s}, Keep: true},
+	}}}
+	a := &app{opts: defaultFilterOptions(), assets: []*asset{item}, selected: item,
+		previewState: previewState{player: active, video: active, videoPreloads: []videoPreload{{player: next}}}}
+	view := ui.NewTester(a.view, 1180, 790)
+	a.previewChanged()
+	view.Frame()
+	frame := func() bool {
+		view.Frame()
+		img := view.Image()
+		matches := 0
+		for y := 0; y < img.Bounds().Max.Y; y += 8 {
+			for x := 0; x < img.Bounds().Max.X; x += 8 {
+				px := img.RGBAAt(x, y)
+				if px.B > 180 && px.R < 50 {
+					matches++
+				}
+			}
+		}
+		return matches > 20
+	}
+	var times []time.Duration
+	var switches int
+	for b.Loop() {
+		b.StopTimer()
+		active.Pause()
+		next.Pause()
+		a.player, a.video = active, active
+		a.videoPreloads = []videoPreload{{player: next}}
+		a.previewChanged()
+		view.Frame()
+		deadline := time.Now().Add(5 * time.Second)
+		for !active.Ready() && time.Now().Before(deadline) {
+			view.Frame()
+			time.Sleep(time.Millisecond)
+		}
+		if !active.Ready() {
+			b.Fatal("player did not become ready")
+		}
+		a.seek(90 * s)
+		a.preloadVideoPreloads(90 * s)
+		a.videoSeekAt = time.Time{}
+		active.Play()
+		b.StartTimer()
+		var cut time.Time
+		measured := false
+		deadline = time.Now().Add(8 * time.Second)
+		for time.Now().Before(deadline) {
+			blue := frame()
+			a.previewTickOnce()
+			if cut.IsZero() && a.position >= 94*s {
+				cut = time.Now()
+				if a.video == next {
+					switches++
+				}
+			}
+			if !cut.IsZero() && blue {
+				times = append(times, time.Since(cut))
+				measured = true
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if cut.IsZero() || !measured {
+			b.Fatal("cut or target frame did not appear")
+		}
+	}
+	reportP95(b, times)
+	b.ReportMetric(float64(switches)/float64(len(times)), "preloaded/cut")
+}
+
 type testPreviewPlayer struct {
 	at        time.Duration
 	playing   bool
@@ -515,6 +615,36 @@ func TestVideoPreviewQueuesMultipleUpcomingTargets(t *testing.T) {
 	got := upcomingVideoTargets(clips, 500_000, 2)
 	if !slices.Equal(got, []int64{2 * timeline.Second, 4 * timeline.Second}) {
 		t.Fatalf("upcoming targets = %v", got)
+	}
+}
+
+func TestVideoPreloadStartsWhenSwitchingFromOriginal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "source.mp4")
+	if err := os.WriteFile(path, []byte("source"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	p, err := ui.NewVideoPlayer(&previewVideoSeeker{frame: image.NewRGBA(image.Rect(0, 0, 16, 16))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	p.Pause()
+	item := &asset{path: path, file: file, info: media.Info{Duration: 2 * timeline.Second, Video: true}, history: timeline.History{Clips: []timeline.Clip{
+		{Span: timeline.Span{End: timeline.Second}, Keep: true},
+		{Span: timeline.Span{Start: timeline.Second, End: 2 * timeline.Second}},
+	}}}
+	a := &app{selected: item, previewState: previewState{player: p, video: p, originalPreview: true}}
+	a.setPreviewMode(false)
+	a.workers.Wait()
+	if !a.videoPreloadsStarted {
+		t.Fatal("switching to filtered playback did not start preloading")
 	}
 }
 

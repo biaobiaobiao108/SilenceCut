@@ -71,7 +71,7 @@ func ClipsFromPauseWindows(ctx context.Context, info Info, windows []PauseWindow
 	if int64(len(windows)) != expected {
 		return nil, errors.New("停顿窗口数量与素材时长不符")
 	}
-	return clipsFromPauseWindows(ctx, info, limit, slices.Clone(windows), settings)
+	return clipsFromPauseWindows(ctx, info, limit, windows, settings)
 }
 
 func analyzeAudio(ctx context.Context, path string, waveform bool, settings *timeline.Settings, progress Progress, preview func(Info, []timeline.Peak), audio AudioChoice) (AudioAnalysis, error) {

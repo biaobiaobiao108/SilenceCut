@@ -22,6 +22,7 @@ type previewState struct {
 	player                    player
 	video                     *ui.VideoPlayer
 	videoPreloads             []videoPreload
+	videoPreloadsStarted      bool
 	previewIssue              string
 	previewCancel             context.CancelFunc
 	previewSince, videoSeekAt time.Time
@@ -72,6 +73,7 @@ func (a *app) closePreview() {
 		}
 	}
 	a.player, a.video, a.videoPreloads, a.previewIssue = nil, nil, nil, ""
+	a.videoPreloadsStarted = false
 	a.previewChanged()
 	a.previewWarning = ""
 	a.previewSince, a.videoSeekAt = time.Time{}, time.Time{}
@@ -136,6 +138,9 @@ func (a *app) startPreview(item *asset, clips []timeline.Clip, playAfterLoad boo
 				a.seek(a.position)
 			}
 			a.previewChanged()
+			if videoPlayer != nil {
+				a.preloadVideoPreloads(a.position)
+			}
 			if playAfterLoad {
 				a.togglePlay()
 			}
@@ -154,8 +159,6 @@ func (a *app) startPreview(item *asset, clips []timeline.Clip, playAfterLoad boo
 			if p != nil {
 				p.Close()
 			}
-		} else if videoPlayer != nil && !a.originalPreview && slices.ContainsFunc(clips, func(clip timeline.Clip) bool { return !clip.Keep }) {
-			a.loadVideoPreloads(seq, path, file)
 		}
 	})
 }
@@ -284,7 +287,14 @@ func (a *app) resetVideoPreloads() {
 }
 
 func (a *app) preloadVideoPreloads(at int64) {
-	if len(a.videoPreloads) == 0 || a.video == nil || a.player != a.video || a.originalPreview {
+	if a.selected == nil || a.video == nil || a.player != a.video || a.originalPreview {
+		return
+	}
+	if len(a.videoPreloads) == 0 {
+		if !a.videoPreloadsStarted && a.selected.file != nil && slices.ContainsFunc(a.selected.history.Clips, func(clip timeline.Clip) bool { return !clip.Keep }) {
+			a.videoPreloadsStarted = true
+			a.loadVideoPreloads(a.previewSeq, a.selected.path, a.selected.file)
+		}
 		return
 	}
 	targets := upcomingVideoTargets(a.selected.history.Clips, at, len(a.videoPreloads))
@@ -411,6 +421,9 @@ func (a *app) setPreviewMode(original bool) {
 	}
 	a.originalPreview = original
 	a.resetVideoPreloads()
+	if !original {
+		a.preloadVideoPreloads(a.position)
+	}
 	a.markProject()
 	if playing {
 		if _, ok := nextRetained(a.selected.history.Clips, a.position); original || ok {

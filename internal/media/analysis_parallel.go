@@ -152,6 +152,7 @@ func analyzeAudioParallel(ctx context.Context, first *C.CutInput, path string, t
 		wg.Add(1)
 		go func(i int, spec audioChunkSpec) {
 			defer wg.Done()
+			defer func() { ready <- i }()
 			in := first
 			closeInput := false
 			if i != 0 {
@@ -171,7 +172,6 @@ func analyzeAudioParallel(ctx context.Context, first *C.CutInput, path string, t
 			if results[i].err != nil {
 				fail()
 			}
-			ready <- i
 		}(i, spec)
 	}
 	for range chunks {

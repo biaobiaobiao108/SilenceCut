@@ -579,9 +579,13 @@ func TestParallelAudioAnalysisMatchesSequential(t *testing.T) {
 	}
 	resolved := pauseSettings
 	resolved.Threshold = analysis.Automatic
+	windowsBefore := slices.Clone(analysis.PauseWindows)
 	clips, err := ClipsFromPauseWindows(t.Context(), analysis.Info, analysis.PauseWindows, resolved)
 	if err != nil || !reflect.DeepEqual(clips, analysis.Clips) {
 		t.Fatalf("cached pause windows changed clips: %v, %v", clips, err)
+	}
+	if !slices.Equal(windowsBefore, analysis.PauseWindows) {
+		t.Fatal("resolving cached pause windows modified the cached analysis")
 	}
 }
 
