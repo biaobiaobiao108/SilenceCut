@@ -118,7 +118,7 @@ func (a *app) view() {
 			a.cancelWave()
 		case a.overviewDrag.active:
 			a.cancelOverview()
-		case a.selection.End > a.selection.Start:
+		case a.waveFocused && a.selection.End > a.selection.Start:
 			a.selection = timeline.Span{}
 			a.touch()
 		}

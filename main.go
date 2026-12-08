@@ -487,6 +487,7 @@ func (a *app) selectAsset(item *asset) {
 	a.position, a.viewStart, a.viewLength = 0, 0, 0
 	a.previewAudioOnly = false
 	a.selection = timeline.Span{}
+	a.waveFocused = false
 	a.waveDrag, a.overviewDrag = waveGesture{}, overviewGesture{}
 	a.selectionChanged()
 	a.markProject()

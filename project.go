@@ -1094,7 +1094,7 @@ func (a *app) loadProject(doc projectDocument, path, revision string, recovered 
 		a.projectNotice = "过滤设置草稿无效，已恢复为默认值"
 	}
 	a.originalPreview = doc.OriginalPreview
-	a.selection, a.waveDrag, a.overviewDrag = timeline.Span{}, waveGesture{}, overviewGesture{}
+	a.selection, a.waveFocused, a.waveDrag, a.overviewDrag = timeline.Span{}, false, waveGesture{}, overviewGesture{}
 	for _, saved := range doc.Assets {
 		source := filepath.FromSlash(saved.Path)
 		if !filepath.IsAbs(source) {

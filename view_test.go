@@ -233,6 +233,33 @@ func TestTimelineAccessibility(t *testing.T) {
 	}
 }
 
+func TestEscapeClearsSelectionOnlyOnWaveform(t *testing.T) {
+	item := &asset{
+		name: "口播.wav", info: media.Info{Duration: 5 * timeline.Second, Rate: 48000, Channels: 1},
+		history: timeline.History{Clips: []timeline.Clip{{Span: timeline.Span{End: 5 * timeline.Second}, Keep: true}}},
+	}
+	selection := timeline.Span{Start: 1 * timeline.Second, End: 2 * timeline.Second}
+	a := &app{
+		opts: defaultFilterOptions(), assets: []*asset{item}, selected: item,
+		timelineState: timelineState{selection: selection},
+	}
+	view := ui.NewTester(a.view, 1180, 790)
+	if err := view.Focus("保存项目"); err != nil {
+		t.Fatal(err)
+	}
+	view.Key(0, ui.KeyEscape)
+	if a.selection != selection {
+		t.Fatalf("Escape outside the waveform cleared the selection: %+v", a.selection)
+	}
+	if err := view.Focus("音频波形和播放位置"); err != nil {
+		t.Fatal(err)
+	}
+	view.Key(0, ui.KeyEscape)
+	if a.selection != (timeline.Span{}) {
+		t.Fatalf("Escape on the waveform did not clear the selection: %+v", a.selection)
+	}
+}
+
 func TestKeyboardFocusStartsAtTopbar(t *testing.T) {
 	item := &asset{name: "口播.wav", info: media.Info{Duration: 5 * timeline.Second}, history: timeline.History{Clips: []timeline.Clip{{Span: timeline.Span{End: 5 * timeline.Second}, Keep: true}}}}
 	a := &app{opts: defaultFilterOptions(), assets: []*asset{item}, selected: item}

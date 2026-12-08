@@ -69,6 +69,7 @@ type timelineState struct {
 	selection    timeline.Span
 	viewStart    int64
 	viewLength   int64
+	waveFocused  bool
 	waveDrag     waveGesture
 	overviewDrag overviewGesture
 	waveColumns  []timeline.Peak
@@ -454,6 +455,7 @@ func (a *app) wave(item *asset, duration int64) {
 		}
 		return a.panWave(dx, duration, a.detailLength(duration), e.Bounds().W)
 	})
+	e.OnFocus(func(focused bool) { a.waveFocused = focused })
 	e.OnShortcut(0, ui.KeyLeft, func() { a.nudgeWave(-100_000) })
 	e.OnShortcut(0, ui.KeyRight, func() { a.nudgeWave(100_000) })
 	e.OnShortcut(ui.Alt, ui.KeyLeft, func() { a.nudgeCurrentBoundary(true, -boundaryNudge) })

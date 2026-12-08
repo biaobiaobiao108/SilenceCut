@@ -425,6 +425,28 @@ func TestCancelWaveformAndPadding(t *testing.T) {
 	}
 }
 
+func TestMPEGPSMP2Audio(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg CLI is used to generate an MPEG-PS fixture")
+	}
+	source := filepath.Join(t.TempDir(), "sample.mpg")
+	out, err := exec.Command(ffmpeg, "-v", "error",
+		"-f", "lavfi", "-i", "testsrc2=duration=1:size=160x120:rate=24",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1",
+		"-c:v", "mpeg2video", "-c:a", "mp2", "-f", "mpeg", source).CombinedOutput()
+	if err != nil {
+		t.Fatalf("fixture: %v\n%s", err, out)
+	}
+	info, peaks, err := Waveform(t.Context(), source, discardProgress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Video || info.Duration <= 0 || len(peaks) == 0 {
+		t.Fatalf("MPEG-PS metadata = %+v, peaks = %d", info, len(peaks))
+	}
+}
+
 func checkCombinedAnalysis(t *testing.T, source string) {
 	t.Helper()
 	ctx := t.Context()

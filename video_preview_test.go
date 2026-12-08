@@ -1,7 +1,8 @@
 package main
 
 import (
-	"errors"
+	"image"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -284,10 +285,7 @@ func TestVideoPreviewAppearsAfterPlayerAdoption(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := video.Open(source)
-	if errors.Is(err, video.ErrUnsupported) {
-		t.Skip(err)
-	}
+	p, err := ui.NewVideoPlayer(&previewVideoDecoder{frame: image.NewRGBA(image.Rect(0, 0, 16, 16))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,6 +316,24 @@ func TestVideoPreviewAppearsAfterPlayerAdoption(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	t.Fatal("video preview did not attach the adopted player")
+}
+
+type previewVideoDecoder struct {
+	frame image.Image
+	done  bool
+}
+
+func (d *previewVideoDecoder) Next() (ui.VideoFrame, error) {
+	if d.done {
+		return ui.VideoFrame{}, io.EOF
+	}
+	d.done = true
+	return ui.VideoFrame{Image: d.frame, Duration: time.Second}, nil
+}
+
+func (d *previewVideoDecoder) Rewind() error {
+	d.done = false
+	return nil
 }
 
 func TestFilteredVideoAnticipatesCutBetweenUpdates(t *testing.T) {
