@@ -44,6 +44,57 @@ func TestFilteredVideoBufferingCanBeStopped(t *testing.T) {
 	}
 }
 
+func TestFilteredVideoResumesWithoutRepeatingAudioRoundingSeek(t *testing.T) {
+	source, err := filepath.Abs(filepath.Join("scripts", "fixtures", "smoke.mp4"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, _, err := media.WaveformChoice(t.Context(), source, func(float64) {}, media.AudioChoiceFor(media.Info{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Stat(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clips := []timeline.Clip{{Span: timeline.Span{End: info.Duration}, Keep: true}}
+	p, err := openAudioPreviewContext(t.Context(), source, clips, media.AudioChoiceFor(info))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+
+	// 48 kHz rounds this source position to a different microsecond value.
+	position := int64(485_011)
+	p.Seek(time.Duration(position) * time.Microsecond)
+	if p.Position().Microseconds() == position {
+		t.Fatal("fixture position does not exercise audio sample rounding")
+	}
+	item := &asset{path: source, file: file, info: info, history: timeline.History{Clips: clips}}
+	v := startFilteredVideo(t.Context(), source, file, media.AudioChoiceFor(info), position, clips)
+	defer v.close()
+	deadline := time.Now().Add(5 * time.Second)
+	for !v.ready && time.Now().Before(deadline) {
+		select {
+		case err := <-v.errors:
+			t.Fatal(err)
+		default:
+		}
+		v.update(position)
+		time.Sleep(time.Millisecond)
+	}
+	if !v.ready {
+		t.Fatal("preview did not become ready")
+	}
+
+	a := &app{selected: item, opts: defaultFilterOptions(), previewState: previewState{player: p, filteredVideo: v}}
+	a.position = position
+	a.togglePlay()
+	if !p.Playing() || !v.ready {
+		t.Fatal("play restarted the filtered video seek")
+	}
+}
+
 func TestFilteredVideoDecodesAndCancels(t *testing.T) {
 	path := filepath.Join("scripts", "fixtures", "smoke.mp4")
 	file, err := os.Stat(path)

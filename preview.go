@@ -216,8 +216,16 @@ func (a *app) togglePlay() {
 			return
 		}
 	}
-	if a.video != nil && a.player == a.video && a.video.Ended() ||
-		target != a.player.Position().Microseconds() && (target != a.position || a.videoSeekAt.IsZero()) {
+	seekNeeded := a.video != nil && a.player == a.video && a.video.Ended()
+	if a.filteredVideo != nil {
+		// The filtered decoder is already positioned when it becomes ready.
+		// Audio sample rounding can report a nearby source timestamp.
+		seekNeeded = seekNeeded || target != a.position
+	} else {
+		seekNeeded = seekNeeded ||
+			target != a.player.Position().Microseconds() && (target != a.position || a.videoSeekAt.IsZero())
+	}
+	if seekNeeded {
 		a.seek(target)
 	}
 	a.position = target
