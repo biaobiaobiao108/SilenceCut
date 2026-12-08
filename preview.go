@@ -210,11 +210,15 @@ func checkPreviewSource(path string, expected os.FileInfo) error {
 }
 
 func (a *app) seek(position int64) {
+	a.resetVideoPreloads()
+	a.seekVideoPosition(position)
+}
+
+func (a *app) seekVideoPosition(position int64) {
 	if a.selected == nil {
 		return
 	}
 	a.position = max(0, min(position, a.selected.info.Duration))
-	a.resetVideoPreloads()
 	if a.player == nil || a.video != nil && !a.video.Ready() {
 		return
 	}
@@ -284,6 +288,14 @@ func (a *app) preloadVideoPreloads(at int64) {
 		return
 	}
 	targets := upcomingVideoTargets(a.selected.history.Clips, at, len(a.videoPreloads))
+	for i := range a.videoPreloads {
+		preload := &a.videoPreloads[i]
+		if preload.phase != videoPreloadIdle && !slices.Contains(targets, preload.target) {
+			preload.target, preload.phase, preload.since = 0, videoPreloadIdle, time.Time{}
+			preload.player.Pause()
+			preload.player.SetMuted(true)
+		}
+	}
 	for _, target := range targets {
 		found := slices.IndexFunc(a.videoPreloads, func(preload videoPreload) bool {
 			return preload.player != nil && preload.player.Err() == nil && preload.target == target
@@ -302,14 +314,6 @@ func (a *app) preloadVideoPreloads(at int64) {
 			continue
 		}
 		a.queueVideoPreload(preload, target)
-	}
-	for i := range a.videoPreloads {
-		preload := &a.videoPreloads[i]
-		if preload.target != 0 && !slices.Contains(targets, preload.target) {
-			preload.target, preload.phase, preload.since = 0, videoPreloadIdle, time.Time{}
-			preload.player.Pause()
-			preload.player.SetMuted(true)
-		}
 	}
 }
 
@@ -558,7 +562,7 @@ func (a *app) updatePlaybackPosition() bool {
 			} else if playing {
 				if target, ok := nextRetained(clips, cutPosition); ok && target > cutPosition {
 					if !a.switchVideoPreview(target) {
-						a.seek(target)
+						a.seekVideoPosition(target)
 					}
 					position = target
 					a.preloadVideoPreloads(target)

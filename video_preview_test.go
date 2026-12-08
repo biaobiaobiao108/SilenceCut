@@ -518,6 +518,48 @@ func TestVideoPreviewQueuesMultipleUpcomingTargets(t *testing.T) {
 	}
 }
 
+func TestVideoPreviewPreservesLaterPreloadAfterColdCut(t *testing.T) {
+	s := timeline.Second
+	item := &asset{info: media.Info{Duration: 7 * s, Video: true}, history: timeline.History{Clips: []timeline.Clip{
+		{Span: timeline.Span{End: s}, Keep: true},
+		{Span: timeline.Span{Start: s, End: 2 * s}},
+		{Span: timeline.Span{Start: 2 * s, End: 3 * s}, Keep: true},
+		{Span: timeline.Span{Start: 3 * s, End: 4 * s}},
+		{Span: timeline.Span{Start: 4 * s, End: 5 * s}, Keep: true},
+		{Span: timeline.Span{Start: 5 * s, End: 6 * s}},
+		{Span: timeline.Span{Start: 6 * s, End: 7 * s}, Keep: true},
+	}}}
+	players := make([]*ui.VideoPlayer, 3)
+	decoders := make([]*previewVideoSeeker, 3)
+	for i := range players {
+		decoders[i] = &previewVideoSeeker{frame: image.NewRGBA(image.Rect(0, 0, 16, 16))}
+		var err error
+		players[i], err = ui.NewVideoPlayer(decoders[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer players[i].Close()
+	}
+	a := &app{selected: item, previewState: previewState{player: players[0], video: players[0], videoPreloads: []videoPreload{
+		{player: players[1], target: 2 * s, phase: videoPreloadPriming},
+		{player: players[2], target: 4 * s, phase: videoPreloadReady},
+	}}}
+	// A cut whose first preload is still warming falls back to a native seek.
+	players[0].Seek(time.Second)
+	players[0].Play()
+	a.position = s
+	a.updatePlaybackPosition()
+	if a.position != 2*s {
+		t.Fatalf("cut was not skipped: position %d", a.position)
+	}
+	if a.videoPreloads[1].target != 4*s || a.videoPreloads[1].phase != videoPreloadReady {
+		t.Fatalf("later preload was discarded: %+v", a.videoPreloads[1])
+	}
+	if a.videoPreloads[0].target != 6*s || !slices.Equal(decoders[1].seeks, []time.Duration{6 * time.Second}) {
+		t.Fatalf("obsolete preload was not immediately reused: %+v, seeks %v", a.videoPreloads[0], decoders[1].seeks)
+	}
+}
+
 func TestFilteredVideoAnticipatesCutBetweenUpdates(t *testing.T) {
 	item := &asset{info: media.Info{Duration: 2 * timeline.Second, Video: true}, history: timeline.History{Clips: []timeline.Clip{
 		{Span: timeline.Span{End: timeline.Second}, Keep: true},
