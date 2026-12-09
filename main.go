@@ -662,15 +662,7 @@ func (a *app) filter(items []*asset) {
 						a.closePreview()
 					}
 				}
-				item.info, item.peaks, item.automatic = current.info, current.peaks, current.automatic
-				item.waveform = current.waveform
-				item.waveRevision++
-				item.pendingWave = nil
-				item.file, item.settings, item.history = current.file, current.settings, current.history
-				item.legacyAudio = current.legacyAudio
-				item.filtered, item.analyzing, item.issue, item.exportIssue = current.filtered, false, "", ""
-				item.offline = false
-				item.pendingLoad = false
+				item.commitFilter(&current)
 				a.markProject()
 				a.assetsChanged()
 				a.selectionChanged()
@@ -768,13 +760,32 @@ func (item *asset) filterWithCache(ctx context.Context, opts filterOptions, upda
 		cache.storeAsync(item.path, stampOf(before), media.AudioChoiceFor(analysis.Info), analysis.Info, analysis.Peaks, analysis.PauseWindows)
 	}
 	if reload {
-		item.info, item.peaks, item.pauseWindows, item.automatic = info, analysis.Peaks, analysis.PauseWindows, analysis.Automatic
-		item.waveform = wave
+		item.applyAnalysis(info, analysis.Peaks, analysis.PauseWindows, wave, analysis.Automatic)
 	}
 	item.file, item.settings, item.filtered = after, settings, clips
-	item.history.Replace(clips, clips, settings, item.automatic)
+	if reload {
+		item.history.Reset(clips, clips, settings, item.automatic)
+	} else {
+		item.history.Replace(clips, clips, settings, item.automatic)
+	}
 	item.legacyAudio = false
 	return nil
+}
+
+func (item *asset) applyAnalysis(info media.Info, peaks []timeline.Peak, windows []media.PauseWindow, wave timeline.Waveform, automatic float64) {
+	item.info, item.peaks, item.pauseWindows = info, peaks, windows
+	item.waveform, item.automatic = wave, automatic
+}
+
+func (item *asset) commitFilter(current *asset) {
+	item.applyAnalysis(current.info, current.peaks, current.pauseWindows, current.waveform, current.automatic)
+	item.waveRevision++
+	item.pendingWave = nil
+	item.file, item.settings, item.history = current.file, current.settings, current.history
+	item.legacyAudio = current.legacyAudio
+	item.filtered, item.analyzing, item.issue, item.exportIssue = current.filtered, false, "", ""
+	item.offline = false
+	item.pendingLoad = false
 }
 
 func (item *asset) audioChoice() media.AudioChoice {

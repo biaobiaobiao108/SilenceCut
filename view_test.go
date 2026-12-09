@@ -746,14 +746,6 @@ func TestPlayheadAndBoundaryGestures(t *testing.T) {
 		t.Fatalf("filtered playback did not map the cut: %v, cursor %d, seeks %v", err, a.position, p.seeks)
 	}
 	a.stopPlayback()
-	a.seek(12 * second)
-	view.Frame()
-	if err := view.Click("原始"); err != nil {
-		t.Fatal(err)
-	}
-	if err := view.Click("播放"); err != nil || !p.Playing() || a.position != 12*second {
-		t.Fatalf("original playback did not start within the removed interval: %v, %d", err, a.position)
-	}
 }
 
 func TestPlayheadDragPansTimelineAtEdges(t *testing.T) {

@@ -151,6 +151,14 @@ func (h *History) Replace(clips, filtered []Clip, settings Settings, automatic f
 	h.revision++
 }
 
+// Reset starts a new edit history after the source media changes.
+func (h *History) Reset(clips, filtered []Clip, settings Settings, automatic float64) {
+	h.Clips, h.Filtered = slices.Clone(clips), slices.Clone(filtered)
+	h.Settings, h.Automatic = settings, automatic
+	h.undo, h.redo = nil, nil
+	h.revision++
+}
+
 func (h *History) Revision() uint64 { return h.revision }
 
 func (h *History) CanUndo() bool { return len(h.undo) > 0 }

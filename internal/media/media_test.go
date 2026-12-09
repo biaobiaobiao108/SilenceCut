@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -682,6 +683,52 @@ func TestParallelAudioAnalysisMatchesSequential(t *testing.T) {
 	}
 	if !slices.Equal(windowsBefore, analysis.PauseWindows) {
 		t.Fatal("resolving cached pause windows modified the cached analysis")
+	}
+}
+
+func TestParallelAudioAnalysisHandlesEarlyAudioEnd(t *testing.T) {
+	if runtime.GOMAXPROCS(0) < 2 {
+		t.Skip("parallel analysis needs multiple CPUs")
+	}
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg CLI is used to generate the phone-style fixture")
+	}
+	path := filepath.Join(t.TempDir(), "phone-aac.mp4")
+	out, err := exec.Command(ffmpeg, "-v", "error",
+		"-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=40",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=8",
+		"-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-b:a", "64k",
+		"-movflags", "+faststart", path).CombinedOutput()
+	if err != nil {
+		t.Fatalf("fixture: %v\n%s", err, out)
+	}
+	settings := timeline.Settings{MinPause: 200_000, Before: 65_000, After: 80_000, BreathMargin: 7}
+	previous := analysisParallelAfter
+	t.Cleanup(func() { analysisParallelAfter = previous })
+	analysisParallelAfter = int64(24 * time.Hour)
+	sequential, err := AnalyzeAudio(t.Context(), path, settings, discardProgress, nil)
+	if err != nil {
+		t.Fatalf("sequential analysis: %v", err)
+	}
+	analysisParallelAfter = 0
+	parallel, err := AnalyzeAudio(t.Context(), path, settings, discardProgress, nil)
+	if err != nil {
+		t.Fatalf("parallel analysis: %v", err)
+	}
+	if sequential.Info != parallel.Info || !reflect.DeepEqual(sequential.Peaks, parallel.Peaks) ||
+		!reflect.DeepEqual(sequential.PauseWindows, parallel.PauseWindows) {
+		t.Fatalf("parallel result differs: peaks %d/%d, windows %d/%d",
+			len(sequential.Peaks), len(parallel.Peaks), len(sequential.PauseWindows), len(parallel.PauseWindows))
+	}
+	if len(sequential.Clips) != len(parallel.Clips) {
+		t.Fatalf("parallel clips differ: %v / %v", sequential.Clips, parallel.Clips)
+	}
+	for i := range sequential.Clips {
+		left, right := sequential.Clips[i], parallel.Clips[i]
+		if left.Keep != right.Keep || abs64(left.Start-right.Start) > 1000 || abs64(left.End-right.End) > 1000 {
+			t.Fatalf("parallel clips differ: %v / %v", sequential.Clips, parallel.Clips)
+		}
 	}
 }
 

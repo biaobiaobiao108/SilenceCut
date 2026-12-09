@@ -134,11 +134,37 @@ func TestProjectSourceUsesWaveformCache(t *testing.T) {
 	if err := cache.store(source, stampOf(file), media.AudioChoiceFor(info), info, peaks); err != nil {
 		t.Fatal(err)
 	}
-	loadedFile, loadedInfo, loadedPeaks, _, err := inspectProjectSourceCached(
+	loadedFile, loadedInfo, loadedPeaks, _, _, err := inspectProjectSourceCached(
 		t.Context(), source, stampOf(file), info, false, false, func(float64) {}, cache,
 	)
 	if err != nil || loadedFile == nil || loadedInfo != info || !slices.Equal(loadedPeaks, peaks) {
 		t.Fatalf("cached source load = %v, %+v, %+v, %v", loadedFile, loadedInfo, loadedPeaks, err)
+	}
+}
+
+func TestProjectSourceRestoresCachedPauseWindows(t *testing.T) {
+	source := selectionExportFixture(t)
+	settings := timeline.Settings{MinPause: 200_000, Before: 65_000, After: 80_000, BreathMargin: 7}
+	analysis, err := media.AnalyzeAudio(t.Context(), source, settings, func(float64) {}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(analysis.PauseWindows) == 0 {
+		t.Fatal("analysis returned no pause windows")
+	}
+	file, err := os.Stat(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := newAnalysisCache(filepath.Join(t.TempDir(), "cache"))
+	if err := cache.storeAnalysis(source, stampOf(file), media.AudioChoiceFor(analysis.Info), analysis.Info, analysis.Peaks, analysis.PauseWindows); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, windows, _, err := inspectProjectSourceCached(
+		t.Context(), source, stampOf(file), analysis.Info, false, false, func(float64) {}, cache,
+	)
+	if err != nil || !slices.Equal(windows, analysis.PauseWindows) {
+		t.Fatalf("cached pause windows = %d, error %v", len(windows), err)
 	}
 }
 

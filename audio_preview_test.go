@@ -430,6 +430,72 @@ func TestOpenPreviewMatchesPreviewMode(t *testing.T) {
 	a.closePreview()
 }
 
+func TestPreviewModeSwitchRejectsStaleLoad(t *testing.T) {
+	source := selectionExportFixture(t)
+	item := &asset{path: source, name: filepath.Base(source)}
+	if err := item.filter(t.Context(), defaultFilterOptions(), func(float64) {}, nil); err != nil {
+		t.Fatal(err)
+	}
+	clips := []timeline.Clip{
+		{Span: timeline.Span{End: timeline.Second}, Keep: true},
+		{Span: timeline.Span{Start: timeline.Second, End: 2 * timeline.Second}, Keep: false},
+	}
+	item.history = timeline.History{Clips: clips}
+	item.filtered = clips
+	a := &app{assets: []*asset{item}, selected: item, opts: defaultFilterOptions()}
+	t.Cleanup(a.closePreview)
+	a.openPreview(item)
+	a.workers.Wait()
+	if _, ok := a.player.(*auditionPlayer); !ok {
+		t.Fatalf("initial filtered preview = %T, issue %q", a.player, a.previewIssue)
+	}
+
+	previousOpen := openPreviewAudio
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	defer func() {
+		openPreviewAudio = previousOpen
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	openPreviewAudio = func(ctx context.Context, path string, clips []timeline.Clip, audio media.AudioChoice) (player, error) {
+		if clips == nil {
+			started <- struct{}{}
+			<-release
+			return &testPreviewPlayer{at: time.Second}, nil
+		}
+		return previousOpen(ctx, path, clips, audio)
+	}
+
+	a.position = 500_000
+	a.setPreviewMode(true)
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("original preview did not start")
+	}
+	a.setPreviewMode(false)
+	close(release)
+	a.workers.Wait()
+	if a.originalPreview {
+		t.Fatal("mode did not return to filtered")
+	}
+	p, ok := a.player.(*auditionPlayer)
+	if !ok {
+		t.Fatalf("stale original player was adopted: %T, issue %q", a.player, a.previewIssue)
+	}
+	if !slices.Equal(p.clips, clips) || len(p.spans) != 1 || p.spans[0].sourceEnd != 48000 {
+		t.Fatalf("filtered player spans = %+v, clips = %+v", p.spans, p.clips)
+	}
+	p.Seek(1500 * time.Millisecond)
+	if position := p.Position().Microseconds(); position > timeline.Second {
+		t.Fatalf("playback crossed the removed interval to %d", position)
+	}
+}
+
 func TestPreviewRejectsChangedSourceAndOffersRetry(t *testing.T) {
 	for _, name := range []string{"initial open", "mode switch", "play with existing preview"} {
 		t.Run(name, func(t *testing.T) {

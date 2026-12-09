@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -48,6 +49,48 @@ func TestFilterRejectsSourceChangeDuringAnalysis(t *testing.T) {
 	}
 }
 
+func TestSourceChangeStartsNewHistoryAndSavesOpenableProject(t *testing.T) {
+	path := selectionExportFixture(t)
+	item := &asset{path: path, name: filepath.Base(path)}
+	opts := defaultFilterOptions()
+	if err := item.filter(t.Context(), opts, func(float64) {}, nil); err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shortened := original[:44+48000*2]
+	binary.LittleEndian.PutUint32(shortened[4:8], uint32(len(shortened)-8))
+	binary.LittleEndian.PutUint32(shortened[40:44], uint32(len(shortened)-44))
+	if err := os.WriteFile(path, shortened, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := item.filter(t.Context(), opts, func(float64) {}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if item.info.Duration != timeline.Second || item.history.CanUndo() {
+		t.Fatalf("source replacement kept old history: duration=%d undo=%t", item.info.Duration, item.history.CanUndo())
+	}
+	item.history.Undo()
+	state := &app{
+		assets: []*asset{item}, selected: item, opts: opts,
+		projectState: projectState{savedOpts: opts},
+	}
+	project := filepath.Join(t.TempDir(), "换源.silencecut")
+	if err := writeProject(project, state.snapshot(project)); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := readProject(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reopened.Assets) != 1 || reopened.Assets[0].Info.Duration != timeline.Second ||
+		!validProjectClips(reopened.Assets[0].Clips, timeline.Second) {
+		t.Fatalf("reopened source timeline is invalid: %+v", reopened.Assets)
+	}
+}
+
 func TestProjectSourceRejectsChangeDuringWaveform(t *testing.T) {
 	path := selectionExportFixture(t)
 	original, err := os.ReadFile(path)
@@ -62,7 +105,7 @@ func TestProjectSourceRejectsChangeDuringWaveform(t *testing.T) {
 	binary.LittleEndian.PutUint32(shortened[4:8], uint32(len(shortened)-8))
 	binary.LittleEndian.PutUint32(shortened[40:44], uint32(len(shortened)-44))
 	replaced := false
-	_, _, _, _, err = inspectProjectSource(t.Context(), path, stampOf(file), media.Info{}, false, false, func(progress float64) {
+	_, _, _, _, _, err = inspectProjectSource(t.Context(), path, stampOf(file), media.Info{}, false, false, func(progress float64) {
 		if progress >= .45 && !replaced {
 			replaced = true
 			if writeErr := os.WriteFile(path, shortened, 0600); writeErr != nil {
@@ -289,12 +332,103 @@ func TestProjectRoundTrip(t *testing.T) {
 		t.Fatalf("project round trip did not preserve the draft: %+v %+v", doc, saved)
 	}
 	doc.Assets[0].Clips[0].End--
-	if err := writeProject(path, doc); err != nil {
+	if err := writeProject(path, doc); err == nil {
+		t.Fatal("saved a timeline with a gap")
+	}
+	if _, err := readProject(path); err != nil {
+		t.Fatalf("rejected save replaced the valid project: %v", err)
+	}
+}
+
+func TestProjectSaveRejectsInvalidAssetClips(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "invalid-clips.silencecut")
+	doc := projectDocument{
+		Version: projectVersion, Preset: "中等", Level: "-40", Before: "0.10", After: "0.10", Selected: 0,
+		Assets: []projectAsset{{
+			Path: "source.wav", Info: media.Info{Duration: timeline.Second, Rate: 48000, Channels: 1},
+			Clips: []timeline.Clip{{Span: timeline.Span{End: 2 * timeline.Second}, Keep: true}},
+		}},
+	}
+	if err := writeProject(path, doc); err == nil {
+		t.Fatal("saved clips beyond the source duration")
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("invalid project was published: %v", err)
+	}
+}
+
+func TestPresetChangeReusesCommittedPauseWindows(t *testing.T) {
+	path := pauseWaveFixture(t, 36)
+	item := &asset{path: path, name: filepath.Base(path)}
+	medium := filterOptions{preset: "中等"}
+	work := *item
+	if err := work.filter(t.Context(), medium, func(float64) {}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readProject(path); err == nil {
-		t.Fatal("a gap in the saved timeline must be rejected")
+	item.commitFilter(&work)
+	if len(item.pauseWindows) == 0 {
+		t.Fatal("initial filter did not commit pause windows")
 	}
+	stamp := stampOf(item.file)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(data[:44])
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, stamp.Modified, stamp.Modified); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stampOf(file) != stamp {
+		t.Skip("filesystem did not preserve the test source stamp")
+	}
+	previous := slices.Clone(item.history.Clips)
+	work = *item
+	if err := work.filter(t.Context(), filterOptions{preset: "慢"}, func(float64) {}, nil); err != nil {
+		t.Fatalf("preset change decoded the source again: %v", err)
+	}
+	if slices.Equal(previous, work.history.Clips) {
+		t.Fatal("preset change did not update the automatic cuts")
+	}
+	if !validProjectClips(work.history.Clips, work.info.Duration) {
+		t.Fatalf("preset cuts are invalid: %+v", work.history.Clips)
+	}
+}
+
+func pauseWaveFixture(t *testing.T, seconds int) string {
+	t.Helper()
+	const rate = 8000
+	samples := rate * seconds
+	wav := make([]byte, 44+samples*2)
+	copy(wav, "RIFF")
+	binary.LittleEndian.PutUint32(wav[4:8], uint32(len(wav)-8))
+	copy(wav[8:], "WAVEfmt ")
+	binary.LittleEndian.PutUint32(wav[16:20], 16)
+	binary.LittleEndian.PutUint16(wav[20:22], 1)
+	binary.LittleEndian.PutUint16(wav[22:24], 1)
+	binary.LittleEndian.PutUint32(wav[24:28], rate)
+	binary.LittleEndian.PutUint32(wav[28:32], rate*2)
+	binary.LittleEndian.PutUint16(wav[32:34], 2)
+	binary.LittleEndian.PutUint16(wav[34:36], 16)
+	copy(wav[36:], "data")
+	binary.LittleEndian.PutUint32(wav[40:44], uint32(samples*2))
+	for i := range samples {
+		if (i/rate)%4 < 3 {
+			value := int16(.2 * 32767 * math.Sin(float64(i)*2*math.Pi*180/rate))
+			binary.LittleEndian.PutUint16(wav[44+i*2:], uint16(value))
+		}
+	}
+	path := filepath.Join(t.TempDir(), "long-pauses.wav")
+	if err := os.WriteFile(path, wav, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func TestVersionOneProjectKeepsLegacyFirstAudioSelection(t *testing.T) {

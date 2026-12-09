@@ -101,6 +101,22 @@ func TestHistoryRestoresRefilterState(t *testing.T) {
 	}
 }
 
+func TestHistoryResetDropsUndoAndRedo(t *testing.T) {
+	initial := []Clip{{Span{0, 10}, true}}
+	updated := []Clip{{Span{0, 5}, true}, {Span{5, 10}, false}}
+	h := History{Clips: initial, Filtered: initial}
+	h.Edit(Span{5, 10}, false)
+	h.Undo()
+	if !h.CanRedo() {
+		t.Fatal("test history has no redo state")
+	}
+	h.Reset(updated, updated, Settings{Threshold: -38}, -37)
+	if h.CanUndo() || h.CanRedo() || !reflect.DeepEqual(h.Clips, updated) ||
+		!reflect.DeepEqual(h.Filtered, updated) || h.Settings.Threshold != -38 || h.Automatic != -37 {
+		t.Fatalf("reset retained an old history: %+v", h)
+	}
+}
+
 func BenchmarkBuildWaveform(b *testing.B) {
 	peaks := make([]Peak, 33_750)
 	for i := range peaks {

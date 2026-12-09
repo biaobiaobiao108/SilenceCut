@@ -14,6 +14,8 @@ import (
 	"silencecut/internal/timeline"
 )
 
+var openPreviewAudio = openAudioPreviewContext
+
 type previewState struct {
 	previewSeq                int
 	originalPreview           bool
@@ -69,6 +71,7 @@ func (a *app) openPreview(item *asset) {
 func (a *app) startPreview(item *asset, clips []timeline.Clip, playAfterLoad bool) {
 	path, file, videoMode := item.path, item.file, item.info.Video && !a.previewAudioOnly && a.originalPreview
 	filteredVideoMode := item.info.Video && !a.previewAudioOnly && !a.originalPreview
+	original, audioOnly := a.originalPreview, a.previewAudioOnly
 	audio := item.audioChoice()
 	clips = slices.Clone(clips)
 	a.closePreview()
@@ -89,7 +92,7 @@ func (a *app) startPreview(item *asset, clips []timeline.Clip, playAfterLoad boo
 					p = videoPlayer
 				}
 			} else {
-				p, err = openAudioPreviewContext(ctx, path, clips, audio)
+				p, err = openPreviewAudio(ctx, path, clips, audio)
 			}
 			if err == nil {
 				err = checkPreviewSource(path, file)
@@ -97,7 +100,8 @@ func (a *app) startPreview(item *asset, clips []timeline.Clip, playAfterLoad boo
 		}
 		adopted := false
 		apply := func() {
-			if a.closing || seq != a.previewSeq || ctx.Err() != nil {
+			if a.closing || seq != a.previewSeq || ctx.Err() != nil || a.selected != item ||
+				a.originalPreview != original || a.previewAudioOnly != audioOnly {
 				return
 			}
 			if err != nil {
@@ -258,21 +262,15 @@ func (a *app) setPreviewMode(original bool) {
 		a.scheduleRecovery()
 	}
 	a.originalPreview = original
-	if a.selected != nil && a.selected.info.Video && !a.previewAudioOnly && (a.video != nil || a.filteredVideo != nil) {
-		var clips []timeline.Clip
-		if !original {
-			clips = a.selected.history.Clips
-		}
-		a.markProject()
-		a.startPreview(a.selected, clips, playing)
+	a.markProject()
+	if a.selected == nil || a.selected.offline || a.selected.info.Duration <= 0 {
 		return
 	}
-	a.markProject()
-	if playing {
-		if _, ok := nextRetained(a.selected.history.Clips, a.position); original || ok {
-			a.togglePlay()
-		}
+	var clips []timeline.Clip
+	if !original {
+		clips = a.selected.history.Clips
 	}
+	a.startPreview(a.selected, clips, playing)
 }
 
 func (a *app) previewControlsReady() bool {

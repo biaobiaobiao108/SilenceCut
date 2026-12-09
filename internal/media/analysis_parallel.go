@@ -313,7 +313,9 @@ func mergeAudioChunks(ctx context.Context, info Info, limit int64, waveform bool
 		if chunk.err != nil {
 			return result, chunk.err
 		}
-		maxBin = max(maxBin, chunk.peakBase+int64(len(chunk.peaks)))
+		if len(chunk.peaks) > 0 {
+			maxBin = max(maxBin, chunk.peakBase+int64(len(chunk.peaks)))
+		}
 	}
 	if waveform {
 		result.Peaks = make([]timeline.Peak, int(maxBin))

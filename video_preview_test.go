@@ -68,11 +68,28 @@ func TestOriginalVideoUsesSourceClock(t *testing.T) {
 	}
 	p := &testPreviewPlayer{}
 	a := &app{selected: item, previewState: previewState{player: p}}
-	a.setPreviewMode(true)
+	a.originalPreview = true
 	a.togglePlay()
 	p.at = 3 * time.Second
 	if !a.updatePlaybackPosition() || a.position != 3*s {
 		t.Fatalf("original playback should play removed intervals, got %d", a.position)
+	}
+}
+
+func TestOriginalPreviewStartsInsideRemovedInterval(t *testing.T) {
+	s := timeline.Second
+	item := &asset{
+		info: media.Info{Duration: 9 * s, Video: true},
+		history: timeline.History{Clips: []timeline.Clip{
+			{Span: timeline.Span{End: s}, Keep: true},
+			{Span: timeline.Span{Start: s, End: 9 * s}},
+		}},
+	}
+	p := &testPreviewPlayer{at: time.Second}
+	a := &app{selected: item, previewState: previewState{player: p, originalPreview: true}, timelineState: timelineState{position: 3 * s}}
+	a.togglePlay()
+	if !p.Playing() || len(p.seeks) != 1 || p.seeks[0] != 3*time.Second {
+		t.Fatalf("original playback did not start in the removed interval: playing=%t seeks=%v", p.Playing(), p.seeks)
 	}
 }
 

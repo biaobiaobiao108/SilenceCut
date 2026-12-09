@@ -200,11 +200,6 @@ func readProjectVersion(path string) (projectDocument, string, error) {
 	doc.Version = projectVersion
 	for i := range doc.Assets {
 		item := &doc.Assets[i]
-		if item.Path == "" || item.Info.Duration < 0 || item.Info.Duration > int64((1<<63-1)/time.Microsecond) ||
-			item.Info.Duration > 0 && (item.Info.Rate <= 0 || item.Info.Channels <= 0) ||
-			!validProjectClips(item.Clips, item.Info.Duration) || !validProjectClips(item.Filtered, item.Info.Duration) {
-			return doc, "", fmt.Errorf("素材记录无效 · %s", item.Path)
-		}
 		item.LegacyAudio = (legacy || item.LegacyAudio) && item.Info.AudioTrackID == 0
 	}
 	doc.optionsRepaired = normalizeProjectOptions(&doc)
@@ -225,6 +220,15 @@ func validProjectLimits(doc projectDocument) error {
 		if len(item.Clips) > maxProjectClips || len(item.Filtered) > maxProjectClips {
 			return fmt.Errorf("素材 %s 的区间数量超过 %d 个", item.Path, maxProjectClips)
 		}
+	}
+	return nil
+}
+
+func validProjectAsset(item projectAsset) error {
+	if item.Path == "" || item.Info.Duration < 0 || item.Info.Duration > int64((1<<63-1)/time.Microsecond) ||
+		item.Info.Duration > 0 && (item.Info.Rate <= 0 || item.Info.Channels <= 0) ||
+		!validProjectClips(item.Clips, item.Info.Duration) || !validProjectClips(item.Filtered, item.Info.Duration) {
+		return fmt.Errorf("素材记录无效 · %s", item.Path)
 	}
 	return nil
 }
@@ -254,6 +258,11 @@ func normalizeProjectOptions(doc *projectDocument) bool {
 func validProjectDocument(doc projectDocument) error {
 	if err := validProjectLimits(doc); err != nil {
 		return err
+	}
+	for _, item := range doc.Assets {
+		if err := validProjectAsset(item); err != nil {
+			return err
+		}
 	}
 	if !slices.Contains(presets, doc.Preset) {
 		return fmt.Errorf("项目过滤预设无效 · %s", doc.Preset)
@@ -1190,7 +1199,7 @@ func (a *app) loadProjectSources(items []*asset, relink string) {
 			if relink != "" {
 				source = relink
 			}
-			file, info, peaks, automatic, err := inspectProjectSourceCached(ctx, source, item.source, item.info, relink != "", item.legacyAudio, func(f float64) {
+			file, info, peaks, windows, relinkAutomatic, err := inspectProjectSourceCached(ctx, source, item.source, item.info, relink != "", item.legacyAudio, func(f float64) {
 				a.win.Update(func() {
 					if !a.closing && a.sourceSeq == seq {
 						a.sourceProgress = (float64(i) + f) / float64(len(items))
@@ -1214,7 +1223,11 @@ func (a *app) loadProjectSources(items []*asset, relink string) {
 					item.issue, item.offline = err.Error(), true
 				} else {
 					item.path, item.name, item.file, item.source = source, filepath.Base(source), file, stampOf(file)
-					item.info, item.peaks, item.waveform = info, peaks, wave
+					automatic := item.automatic
+					if relink != "" {
+						automatic = relinkAutomatic
+					}
+					item.applyAnalysis(info, peaks, windows, wave, automatic)
 					item.waveRevision++
 					item.legacyAudio = false
 					item.issue, item.offline, item.exportIssue = "", false, ""
@@ -1224,7 +1237,6 @@ func (a *app) loadProjectSources(items []*asset, relink string) {
 						item.issue = "首次过滤未完成，请重新过滤"
 					}
 					if relink != "" {
-						item.automatic = automatic
 						item.history.Automatic = automatic
 						a.markProject()
 					}
@@ -1284,44 +1296,44 @@ func (a *app) cancelProjectSources() {
 	a.touch()
 }
 
-func inspectProjectSource(ctx context.Context, source string, expectedStamp sourceStamp, expected media.Info, relink, legacyAudio bool, progress media.Progress) (os.FileInfo, media.Info, []timeline.Peak, float64, error) {
+func inspectProjectSource(ctx context.Context, source string, expectedStamp sourceStamp, expected media.Info, relink, legacyAudio bool, progress media.Progress) (os.FileInfo, media.Info, []timeline.Peak, []media.PauseWindow, float64, error) {
 	return inspectProjectSourceCached(ctx, source, expectedStamp, expected, relink, legacyAudio, progress, nil)
 }
 
-func inspectProjectSourceCached(ctx context.Context, source string, expectedStamp sourceStamp, expected media.Info, relink, legacyAudio bool, progress media.Progress, cache *analysisCache) (os.FileInfo, media.Info, []timeline.Peak, float64, error) {
+func inspectProjectSourceCached(ctx context.Context, source string, expectedStamp sourceStamp, expected media.Info, relink, legacyAudio bool, progress media.Progress, cache *analysisCache) (os.FileInfo, media.Info, []timeline.Peak, []media.PauseWindow, float64, error) {
 	before, err := os.Stat(source)
 	if err == nil && !relink && expectedStamp != (sourceStamp{}) && stampOf(before) != expectedStamp {
 		err = errors.New("源文件已改变，请重新定位")
 	}
-	var info media.Info
-	var peaks []timeline.Peak
+	var analysis media.AudioAnalysis
 	if err == nil {
 		audio := media.AudioChoiceFor(expected)
 		if legacyAudio {
 			audio = media.FirstAudioChoice()
 		}
-		info, peaks, err = cache.waveform(ctx, source, before, progress, audio)
+		analysis, err = cache.waveformAnalysis(ctx, source, before, progress, audio)
 	}
 	if err != nil {
-		return nil, media.Info{}, nil, 0, err
+		return nil, media.Info{}, nil, nil, 0, err
 	}
 	after, err := os.Stat(source)
 	if err != nil {
-		return nil, media.Info{}, nil, 0, err
+		return nil, media.Info{}, nil, nil, 0, err
 	}
 	if changed(before, after) {
-		return nil, media.Info{}, nil, 0, errors.New("素材在读取期间已改变，请重新定位")
+		return nil, media.Info{}, nil, nil, 0, errors.New("素材在读取期间已改变，请重新定位")
 	}
+	info, peaks := analysis.Info, analysis.Peaks
 	if expected.Duration != 0 && (info.Duration != expected.Duration || info.Video != expected.Video ||
 		info.Rate != expected.Rate || info.Channels != expected.Channels ||
 		!legacyAudio && expected.AudioTrackID != 0 && info.AudioTrackID != expected.AudioTrackID) {
-		return nil, media.Info{}, nil, 0, errors.New("素材参数与项目不同")
+		return nil, media.Info{}, nil, nil, 0, errors.New("素材参数与项目不同")
 	}
 	var automatic float64
 	if relink {
 		automatic = timeline.AutomaticThreshold(peaks)
 	}
-	return after, info, peaks, automatic, nil
+	return after, info, peaks, analysis.PauseWindows, automatic, nil
 }
 
 func (a *app) relinkProjectSource(item *asset) {

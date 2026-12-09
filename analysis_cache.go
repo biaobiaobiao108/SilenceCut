@@ -63,19 +63,19 @@ func newAnalysisCache(dir string) *analysisCache {
 	return &analysisCache{dir: dir, limit: analysisCacheLimit}
 }
 
-func (c *analysisCache) waveform(ctx context.Context, path string, file os.FileInfo, progress media.Progress, audio media.AudioChoice) (media.Info, []timeline.Peak, error) {
+func (c *analysisCache) waveformAnalysis(ctx context.Context, path string, file os.FileInfo, progress media.Progress, audio media.AudioChoice) (media.AudioAnalysis, error) {
 	if err := ctx.Err(); err != nil {
-		return media.Info{}, nil, err
+		return media.AudioAnalysis{}, err
 	}
-	if info, peaks, ok := c.load(path, stampOf(file), audio); ok {
+	if analysis, ok := c.loadAnalysis(path, stampOf(file), audio); ok {
 		progress(1)
-		return info, peaks, nil
+		return analysis, nil
 	}
 	info, peaks, err := media.WaveformChoice(ctx, path, progress, audio)
 	if err == nil {
 		c.storeAsync(path, stampOf(file), audio, info, peaks, nil)
 	}
-	return info, peaks, err
+	return media.AudioAnalysis{Info: info, Peaks: peaks}, err
 }
 
 func (c *analysisCache) load(path string, source sourceStamp, audio media.AudioChoice) (media.Info, []timeline.Peak, bool) {
