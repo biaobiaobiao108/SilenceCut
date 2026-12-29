@@ -10,7 +10,7 @@ import (
 	"silencecut/internal/timeline"
 )
 
-func (a *app) drawWave(p *ui.Painter, r ui.Rect, item *asset, length int64) {
+func (a *app) drawWaveBase(p *ui.Painter, r ui.Rect, item *asset, length int64) {
 	span := timeline.Span{Start: a.viewStart, End: a.viewStart + length}
 	body := ui.Rect{X: r.X, Y: r.Y + rulerHeight, W: r.W, H: r.H - rulerHeight}
 	clips := item.history.Clips
@@ -43,11 +43,25 @@ func (a *app) drawWave(p *ui.Painter, r ui.Rect, item *asset, length int64) {
 		return waveKeptInk
 	})
 	p.StrokePath(removed.Cap(ui.ButtCap).Dash(0, 4, 3), 1, waveSelection.Alpha(.55))
+	lastMark := body.X - hitRadius
 	for i := clipAt(clips, span.Start); i+1 < len(clips) && clips[i].End < span.End; i++ {
 		x := timeX(body, span, clips[i].End)
+		if x-lastMark < hitRadius {
+			continue
+		}
+		lastMark = x
 		p.Line(x, body.Y, x, body.Y+body.H, 1, waveSelection.Alpha(.25))
+		if timeX(body, span, clips[i+1].End)-x < 2*hitRadius || x-timeX(body, span, clips[i].Start) < 2*hitRadius {
+			continue
+		}
 		p.Fill(ui.Rect{X: x - 1, Y: body.Y + 2, W: 2, H: 6}, waveSelection.Alpha(.72), 1)
 	}
+}
+
+func (a *app) drawWaveOverlay(p *ui.Painter, r ui.Rect, item *asset, length int64) {
+	span := timeline.Span{Start: a.viewStart, End: a.viewStart + length}
+	body := ui.Rect{X: r.X, Y: r.Y + rulerHeight, W: r.W, H: r.H - rulerHeight}
+	clips := item.history.Clips
 	selected, ok := a.timelineSelection(item)
 	if drag := a.waveDrag; drag.moved && (drag.kind == waveLocate || drag.kind >= waveSelectStart && drag.kind <= waveSelectMove) {
 		selected, ok = drag.draft, drag.draft.End > drag.draft.Start
@@ -104,18 +118,24 @@ func drawTimeRuler(p *ui.Painter, r ui.Rect, span timeline.Span) {
 	}
 	y := r.Y + rulerHeight
 	p.Line(r.X, y-1, r.X+r.W, y-1, 1, border)
+	nextLabel := r.X
 	for at := (span.Start + step - 1) / step * step; at < span.End; at += step {
 		x := timeX(r, span, at)
 		p.Line(x+.5, y, x+.5, r.Y+r.H, 1, waveSelection.Alpha(.08))
 		p.Line(x+.5, y-6, x+.5, y, 1, muted)
-		if x+64 < r.X+r.W {
+		if x >= nextLabel {
 			label := clock(at)
 			if step >= timeline.Second {
 				label = strings.SplitN(label, ".", 2)[0]
 			} else if step >= 100_000 {
 				label = label[:len(label)-2]
 			}
-			p.Text(p.ShapeText(label, s.Of(s.FontSize(11)), 0), x+4, r.Y+1, muted)
+			layout := p.ShapeText(label, s.Of(s.FontSize(11), s.FontFeatures("tnum")), 0)
+			labelX := x + controlRadius
+			if labelX+layout.Width <= r.X+r.W {
+				p.Text(layout, labelX, r.Y+1, muted)
+				nextLabel = labelX + layout.Width + controlGap
+			}
 		}
 	}
 }
@@ -169,14 +189,18 @@ func (a *app) overview(item *asset, duration int64, allowed func() bool) {
 	e := ui.Box().Key("overview").Style(s.Height(28), s.NoShrink(true), s.Radius(controlRadius), s.Background(waveBack), s.BorderColor(border), s.BorderWidth(1), s.Overflow(s.Clip), s.Cursor(a.ui.overviewCursor)).Focusable().FocusRing(true).
 		Role(ui.RoleSlider).ReadOnly(bound(a, func() bool { return a.busy() })).Orientation(ui.Horizontal).Label("全局波形").
 		Description("点击定位，拖动窗口浏览")
-	length := a.detailLength(duration)
-	e.Range(0, float64(duration)/float64(timeline.Second), bound(a, func() float64 { return float64(a.viewStart) / float64(timeline.Second) }))
-	e.Step(float64(max(1, length/4)) / float64(timeline.Second))
-	e.Value(bound(a, func() string {
-		return "视窗 " + clock(a.viewStart) + " 至 " + clock(a.viewStart+length) + " · 游标 " + clock(a.position)
-	}))
+	e.Range(0, float64(duration)/float64(timeline.Second), func() float64 { return float64(a.ui.viewStart.Get()) / float64(timeline.Second) })
+	ui.Effect(func() {
+		a.ui.viewLength.Get()
+		e.Step(float64(max(1, a.detailLength(duration)/4)) / float64(timeline.Second))
+	})
+	e.Value(func() string {
+		a.ui.viewLength.Get()
+		start := a.ui.viewStart.Get()
+		return "视窗 " + clock(start) + " 至 " + clock(start+a.detailLength(duration)) + " · 游标 " + clock(a.ui.position.Get())
+	})
 	pan := func(delta int64) {
-		a.viewStart = max(0, min(duration-length, a.viewStart+delta))
+		a.viewStart = max(0, min(duration-a.detailLength(duration), a.viewStart+delta))
 		a.scheduleRecovery()
 		a.paintTimeline()
 	}
@@ -237,23 +261,25 @@ func (a *app) overview(item *asset, duration int64, allowed func() bool) {
 	if !allowed() && a.overviewDrag.active {
 		a.cancelOverview()
 	}
-	e.Draw(func(p *ui.Painter, r ui.Rect) {
-		span := timeline.Span{End: duration}
-		left, right := timeX(r, span, a.viewStart), timeX(r, span, a.viewStart+length)
-		window := ui.Rect{X: left, Y: r.Y + 1, W: right - left, H: r.H - 2}
-		p.Fill(window, overviewWindow, 2)
-		columns := item.waveformColumns(&item.overviewCache, span, int(r.W))
-		drawEnvelope(p, r, columns, item.waveform.Amplitude, func(float32) s.Color { return waveOverview })
-		drawPlayhead(p, r, span, a.position, false)
-		p.Border(window, waveSelection, 1, 2)
-	})
-	ui.Effect(func() {
-		a.ui.position.Get()
-		a.ui.viewStart.Get()
-		a.ui.viewLength.Get()
-		if e.Valid() {
-			e.Repaint()
-		}
+	span := timeline.Span{End: duration}
+	e.Children(func() {
+		a.cachedWave(item, false, func(p *ui.Painter, r ui.Rect) {
+			columns := item.waveformColumns(&item.overviewCache, span, int(r.W))
+			drawEnvelope(p, r, columns, item.waveform.Amplitude, func(float32) s.Color { return waveOverview })
+		})
+		overlay := waveOverlay().Draw(func(p *ui.Painter, r ui.Rect) {
+			left, right := timeX(r, span, a.viewStart), timeX(r, span, a.viewStart+a.detailLength(duration))
+			window := ui.Rect{X: left, Y: r.Y + 1, W: right - left, H: r.H - 2}
+			p.Fill(window, overviewWindow.Alpha(.4), 2)
+			p.Border(window, waveSelection, 1, 2)
+			drawPlayhead(p, r, span, a.position, false)
+		})
+		ui.Effect(func() {
+			a.ui.position.Get()
+			a.ui.viewStart.Get()
+			a.ui.viewLength.Get()
+			overlay.Repaint()
+		})
 	})
 }
 

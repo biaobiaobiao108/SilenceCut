@@ -25,7 +25,16 @@ type filteredVideoSeek struct {
 	sequence uint64
 }
 
+func (request filteredVideoSeek) shouldSkip(pts, end int64) bool {
+	// Seeking past the last video frame can return that frame again.
+	return end > request.position && end-pts > 5*timeline.Second
+}
+
+const previewQueueSize = 8
+
 type filteredVideo struct {
+	recycled  chan *image.RGBA
+	current   *image.RGBA
 	cancel    context.CancelFunc
 	done      chan struct{}
 	frames    chan filteredVideoFrame
@@ -41,7 +50,7 @@ type filteredVideo struct {
 func startFilteredVideo(ctx context.Context, path string, file os.FileInfo, choice media.AudioChoice, position int64, clips []timeline.Clip) *filteredVideo {
 	ctx, cancel := context.WithCancel(ctx)
 	clips = slices.Clone(clips)
-	v := &filteredVideo{cancel: cancel, done: make(chan struct{}), frames: make(chan filteredVideoFrame, 24), seeks: make(chan filteredVideoSeek, 1), errors: make(chan error, 1)}
+	v := &filteredVideo{cancel: cancel, done: make(chan struct{}), frames: make(chan filteredVideoFrame, previewQueueSize), recycled: make(chan *image.RGBA, previewQueueSize+2), seeks: make(chan filteredVideoSeek, 1), errors: make(chan error, 1)}
 	v.sequence++
 	go func() {
 		defer close(v.done)
@@ -61,6 +70,19 @@ func startFilteredVideo(ctx context.Context, path string, file os.FileInfo, choi
 		}
 		request := filteredVideoSeek{position: position, sequence: 1}
 		first := true
+		var dst *image.RGBA
+		var skipTo int64
+		accept := func(pts int64) bool {
+			if first {
+				return true
+			}
+			i := clipAt(clips, pts)
+			if i >= len(clips) || clips[i].Keep {
+				return true
+			}
+			skipTo = clips[i].End
+			return false
+		}
 		if err := decoder.SeekTime(request.position); err != nil {
 			v.report(ctx, err)
 			return
@@ -75,7 +97,13 @@ func startFilteredVideo(ctx context.Context, path string, file os.FileInfo, choi
 				}
 			default:
 			}
-			pts, img, err := decoder.NextAt(request.position)
+			if dst == nil {
+				select {
+				case dst = <-v.recycled:
+				default:
+				}
+			}
+			pts, img, err := decoder.NextPreview(request.position, dst, accept)
 			if err != nil {
 				if !errors.Is(err, io.EOF) {
 					v.report(ctx, err)
@@ -93,10 +121,9 @@ func startFilteredVideo(ctx context.Context, path string, file os.FileInfo, choi
 					return
 				}
 			}
-			i := clipAt(clips, pts)
-			if !first && i < len(clips) && !clips[i].Keep {
-				if clips[i].End-pts > 5*timeline.Second {
-					request.position = clips[i].End
+			if img == nil {
+				if request.shouldSkip(pts, skipTo) {
+					request.position = skipTo
 					if err := decoder.SeekTime(request.position); err != nil {
 						v.report(ctx, err)
 						return
@@ -107,8 +134,10 @@ func startFilteredVideo(ctx context.Context, path string, file os.FileInfo, choi
 			frame := filteredVideoFrame{position: pts, image: img, sequence: request.sequence}
 			select {
 			case v.frames <- frame:
+				dst = nil
 				first = false
 			case request = <-v.seeks:
+				dst = img
 				first = true
 				if err := decoder.SeekTime(request.position); err != nil {
 					v.report(ctx, err)
@@ -128,8 +157,20 @@ func (v *filteredVideo) report(ctx context.Context, err error) {
 	}
 }
 
+func (v *filteredVideo) recycle(img *image.RGBA) {
+	if img != nil {
+		select {
+		case v.recycled <- img:
+		default:
+		}
+	}
+}
+
 func (v *filteredVideo) seek(position int64) {
 	v.sequence++
+	if v.next != nil {
+		v.recycle(v.next.image)
+	}
 	v.ready, v.next = false, nil
 	request := filteredVideoSeek{position: position, sequence: v.sequence}
 	select {
@@ -154,6 +195,7 @@ func (v *filteredVideo) update(position int64) bool {
 		select {
 		case frame := <-v.frames:
 			if frame.sequence != v.sequence {
+				v.recycle(frame.image)
 				continue
 			}
 			if frame.position > position && latest != nil {
@@ -163,6 +205,9 @@ func (v *filteredVideo) update(position int64) bool {
 			if frame.position > position && v.ready {
 				v.next = &frame
 				break
+			}
+			if latest != nil {
+				v.recycle(latest.image)
 			}
 			latest = &frame
 		default:
@@ -182,6 +227,9 @@ func (v *filteredVideo) update(position int64) bool {
 	} else {
 		v.bitmap.Update(latest.image)
 	}
+	// Bitmap.Update borrows the pixels until the following update.
+	v.recycle(v.current)
+	v.current = latest.image
 	first := !v.ready
 	v.ready = true
 	v.displayed = latest.position

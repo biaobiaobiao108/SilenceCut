@@ -273,3 +273,41 @@ func TestFilteredVideoLongPlayback(t *testing.T) {
 		t.Fatalf("video failed to keep up: frames=%d lag=%s", frames, time.Duration(maxLag)*time.Microsecond)
 	}
 }
+
+func TestPreviewRecyclesOnlyReplacedFrames(t *testing.T) {
+	v := &filteredVideo{frames: make(chan filteredVideoFrame, 3), recycled: make(chan *image.RGBA, 3)}
+	first, skipped, current := image.NewRGBA(image.Rect(0, 0, 2, 2)), image.NewRGBA(image.Rect(0, 0, 2, 2)), image.NewRGBA(image.Rect(0, 0, 2, 2))
+	v.frames <- filteredVideoFrame{image: first}
+	v.update(0)
+	if len(v.recycled) != 0 {
+		t.Fatal("recycled visible pixels")
+	}
+	v.frames <- filteredVideoFrame{position: 1, image: skipped}
+	v.frames <- filteredVideoFrame{position: 2, image: current}
+	v.update(2)
+	if len(v.recycled) != 2 || <-v.recycled != skipped || <-v.recycled != first || v.current != current {
+		t.Fatal("unexpected frame ownership")
+	}
+}
+
+func TestFilteredVideoEndSeekMakesProgress(t *testing.T) {
+	path := filepath.Join("scripts", "fixtures", "smoke.mp4")
+	decoder, err := media.OpenVideoPreview(t.Context(), path, media.AudioChoice{Track: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer decoder.Close()
+	end := int64(10 * timeline.Second)
+	request := filteredVideoSeek{}
+	if !request.shouldSkip(0, end) {
+		t.Fatal("expected long skip")
+	}
+	request.position = end
+	if err := decoder.SeekTime(end); err != nil {
+		t.Fatal(err)
+	}
+	pts, img, err := decoder.NextPreview(end, nil, func(int64) bool { return false })
+	if err != nil || img != nil || pts >= end-5*timeline.Second || request.shouldSkip(pts, end) {
+		t.Fatalf("repeated seek at %d: %v", pts, err)
+	}
+}

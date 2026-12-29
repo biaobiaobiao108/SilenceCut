@@ -62,3 +62,16 @@ func lockProjectSave(path string) (*os.File, error) {
 	}
 	return os.NewFile(uintptr(handle), lockPath), nil
 }
+
+func importFileID(path string, _ os.FileInfo) (fileID, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return fileID{}, err
+	}
+	defer f.Close()
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info); err != nil {
+		return fileID{}, &os.PathError{Op: "读取文件标识", Path: path, Err: err}
+	}
+	return fileID{uint64(info.VolumeSerialNumber), uint64(info.FileIndexHigh)<<32 | uint64(info.FileIndexLow)}, nil
+}

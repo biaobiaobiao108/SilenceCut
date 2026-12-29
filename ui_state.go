@@ -53,10 +53,10 @@ func (a *app) ensureUI() {
 		a.ui.zoom = ui.NewSignal(float64(0))
 		a.ui.mode = ui.NewSignal(0)
 		a.ui.timelineRev = ui.NewSignal(uint64(0))
-		a.ui.position = ui.NewSignal(int64(0))
-		a.ui.selection = ui.NewSignal(timeline.Span{})
-		a.ui.viewStart = ui.NewSignal(int64(0))
-		a.ui.viewLength = ui.NewSignal(int64(0))
+		a.ui.position = ui.NewSignal(a.position)
+		a.ui.selection = ui.NewSignal(a.selection)
+		a.ui.viewStart = ui.NewSignal(a.viewStart)
+		a.ui.viewLength = ui.NewSignal(a.viewLength)
 		a.ui.assets = ui.NewSignalFunc(slices.Clone(a.assets), slices.Equal)
 		a.ui.selectedRev = ui.NewSignal(uint64(0))
 		a.ui.previewRev = ui.NewSignal(uint64(0))
@@ -214,9 +214,20 @@ func (a *app) kickPreviewLoop() {
 	}
 	a.ui.previewTimer = a.timer(delay, func() {
 		a.ui.previewTimer = nil
-		a.previewTickOnce()
-		a.touch()
+		a.refreshPreview()
 	})
+}
+
+func (a *app) refreshPreview() {
+	steady := a.wasPlaying && a.previewSince.IsZero() && (a.filteredVideo == nil || a.filteredVideo.ready) && !a.waveDrag.moved
+	a.previewTickOnce()
+	if !steady || !a.wasPlaying || a.player == nil || !a.player.Playing() {
+		a.touch()
+		return
+	}
+	a.ui.position.Set(a.position)
+	a.ui.viewStart.Set(a.viewStart)
+	a.kickPreviewLoop()
 }
 
 func (a *app) kickRecoveryLoop() {

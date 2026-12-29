@@ -28,6 +28,7 @@ type VideoPreviewDecoder struct {
 	release       func()
 	width, height int
 	rotation      int
+	scratch       *image.RGBA
 	hardware      bool
 	position      int64
 }
@@ -118,6 +119,12 @@ func (d *VideoPreviewDecoder) Next() (int64, *image.RGBA, error) {
 
 // NextAt discards frames before position without converting their pixels.
 func (d *VideoPreviewDecoder) NextAt(position int64) (int64, *image.RGBA, error) {
+	return d.NextPreview(position, nil, nil)
+}
+
+// NextPreview reuses dst when possible. For rejected timestamps it returns
+// the timestamp and a nil image without converting the decoded pixels.
+func (d *VideoPreviewDecoder) NextPreview(position int64, dst *image.RGBA, accept func(int64) bool) (int64, *image.RGBA, error) {
 	var last int64
 	hasLast := false
 	for {
@@ -134,7 +141,10 @@ func (d *VideoPreviewDecoder) NextAt(position int64) (int64, *image.RGBA, error)
 		}
 		if kind == 0 {
 			if hasLast {
-				img, err := d.image(true)
+				if accept != nil && !accept(last) {
+					return last, nil, nil
+				}
+				img, err := d.image(true, dst)
 				if err != nil {
 					if err = d.fallback(last, err); err != nil {
 						return 0, nil, err
@@ -156,7 +166,11 @@ func (d *VideoPreviewDecoder) NextAt(position int64) (int64, *image.RGBA, error)
 			last, hasLast = int64(frame.pts), true
 			continue
 		}
-		img, err := d.image(false)
+		if accept != nil && !accept(int64(frame.pts)) {
+			d.position = int64(frame.pts)
+			return d.position, nil, nil
+		}
+		img, err := d.image(false, dst)
 		if err != nil {
 			if err = d.fallback(max(position, d.position+1), err); err != nil {
 				return 0, nil, err
@@ -168,23 +182,36 @@ func (d *VideoPreviewDecoder) NextAt(position int64) (int64, *image.RGBA, error)
 	}
 }
 
-func (d *VideoPreviewDecoder) image(previous bool) (*image.RGBA, error) {
-	img := image.NewRGBA(image.Rect(0, 0, d.width, d.height))
+func previewBuffer(dst *image.RGBA, w, h int) *image.RGBA {
+	bounds := image.Rect(0, 0, w, h)
+	if dst != nil && dst.Bounds() == bounds && dst.Stride == 4*w {
+		return dst
+	}
+	return image.NewRGBA(bounds)
+}
+
+func (d *VideoPreviewDecoder) image(previous bool, dst *image.RGBA) (*image.RGBA, error) {
+	img := dst
+	if d.rotation != 0 {
+		img = d.scratch
+	}
+	img = previewBuffer(img, d.width, d.height)
 	if code := C.cut_preview_image(d.in, (*C.uint8_t)(unsafe.Pointer(&img.Pix[0])), C.int(d.width), C.int(d.height), C.int(img.Stride), boolInt(previous)); code < 0 {
 		return nil, avError("视频预览画面转换失败", code)
 	}
-	return rotatePreview(img, d.rotation), nil
+	if d.rotation == 0 {
+		return img, nil
+	}
+	d.scratch = img
+	return rotatePreview(img, d.rotation, dst), nil
 }
 
-func rotatePreview(src *image.RGBA, rotation int) *image.RGBA {
-	if rotation == 0 {
-		return src
-	}
+func rotatePreview(src *image.RGBA, rotation int, dst *image.RGBA) *image.RGBA {
 	w, h := src.Bounds().Dx(), src.Bounds().Dy()
 	if rotation == 90 || rotation == 270 {
 		w, h = h, w
 	}
-	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	dst = previewBuffer(dst, w, h)
 	for y := 0; y < src.Bounds().Dy(); y++ {
 		for x := 0; x < src.Bounds().Dx(); x++ {
 			dx, dy := x, y

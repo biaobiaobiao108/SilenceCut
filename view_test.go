@@ -52,6 +52,13 @@ func TestLongWaveformNavigation(t *testing.T) {
 	if wave.W == 0 || overview.W == 0 || a.detailLength(duration) != 30*timeline.Second {
 		t.Fatalf("initial timeline = %v %v, %d µs", wave, overview, a.detailLength(duration))
 	}
+	a.setZoom(10 * timeline.Second)
+	view.Frame()
+	slider, _ := view.AccessByRole(ui.RoleSlider, "全局波形")
+	if slider.Step != 2.5 || !strings.Contains(slider.Value, "至 00:10.000") {
+		t.Fatal(slider)
+	}
+	a.setZoom(30 * timeline.Second)
 	a.viewStart = 5 * timeline.Second
 	view.Frame()
 	view.Wheel(ui.Point{X: wave.X + wave.W/2, Y: wave.Y + wave.H/2}, 90, 0, false, 0)
@@ -1715,4 +1722,55 @@ func BenchmarkWaveformColumnsCache(b *testing.B) {
 			item.waveformColumns(&cache, span, 1200)
 		}
 	})
+}
+
+func TestPlaybackOnlyUpdatesTimeline(t *testing.T) {
+	p := &testPreviewPlayer{playing: true, at: time.Second}
+	item := &asset{name: "音频", info: media.Info{Duration: 60 * timeline.Second}}
+	a := &app{assets: []*asset{item}, selected: item, opts: defaultFilterOptions(), previewState: previewState{player: p, wasPlaying: true}}
+	view := ui.NewTester(a.view, 930, 690)
+	before := a.ui.rev.Get()
+	a.refreshPreview()
+	view.Frame()
+	if a.ui.rev.Get() != before || !view.HasText("00:01.000") {
+		t.Fatal("playback should update only the timeline")
+	}
+	p.Pause()
+	a.refreshPreview()
+	if a.ui.rev.Get() == before {
+		t.Fatal("stop must refresh controls")
+	}
+}
+
+func TestSelectionGripsAtViewportEdges(t *testing.T) {
+	r := ui.Rect{W: 100}
+	span := timeline.Span{End: 100}
+	for _, sel := range []timeline.Span{{End: 4}, {Start: 96, End: 100}, {Start: 49, End: 50}} {
+		left, right := selectionGripX(r, span, sel, true), selectionGripX(r, span, sel, false)
+		if right-left < selectionGrip || left < selectionGrip/2 || right > r.W-selectionGrip/2 {
+			t.Fatalf("grips %v: %v %v", sel, left, right)
+		}
+	}
+}
+
+func BenchmarkPlaybackUI(b *testing.B) {
+	for _, count := range []int{1, 100, 500} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			p := &testPreviewPlayer{playing: true}
+			a := &app{opts: defaultFilterOptions(), previewState: previewState{player: p, wasPlaying: true}}
+			for i := range count {
+				name := fmt.Sprint(i)
+				a.assets = append(a.assets, &asset{name: name, path: name, info: media.Info{Duration: 317 * timeline.Second, Rate: 48000, Channels: 1}})
+			}
+			a.selected = a.assets[0]
+			view := ui.NewTester(a.view, 1180, 790)
+			view.Frame()
+			b.ReportAllocs()
+			for b.Loop() {
+				p.at = (p.at + previewTickInterval) % (29 * time.Second)
+				a.refreshPreview()
+				view.Frame()
+			}
+		})
+	}
 }

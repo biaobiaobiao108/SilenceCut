@@ -237,14 +237,40 @@ func TestProjectLimits(t *testing.T) {
 }
 
 func TestAddRejectsAssetsBeyondProjectLimit(t *testing.T) {
-	assets := make([]*asset, maxProjectAssets-1)
-	for i := range assets {
-		assets[i] = &asset{}
+	items, err := collectImports(t.Context(), make([]importSource, maxProjectAssets-1), []string{"first.wav", "second.wav"})
+	if items != nil || err == nil || !strings.Contains(err.Error(), "项目最多包含") {
+		t.Fatalf("limit: %v %v", items, err)
 	}
-	state := &app{assets: assets, opts: defaultFilterOptions()}
-	state.add([]string{"first.wav", "second.wav"})
-	if len(state.assets) != maxProjectAssets-1 || !strings.Contains(state.status, "项目最多包含") {
-		t.Fatalf("asset limit was not enforced atomically: %d assets, %q", len(state.assets), state.status)
+}
+
+func TestImportIdentity(t *testing.T) {
+	dir := t.TempDir()
+	first, alias, other := filepath.Join(dir, "first"), filepath.Join(dir, "alias"), filepath.Join(dir, "other")
+	now := time.Now()
+	for _, p := range []string{first, other} {
+		if err := os.WriteFile(p, []byte{1}, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, now, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link(first, alias); err != nil {
+		t.Fatal(err)
+	}
+	items, err := collectImports(t.Context(), nil, []string{first, first, alias, other})
+	if err != nil || len(items) != 2 || items[1].path != other {
+		t.Fatalf("batch: %v %v", items, err)
+	}
+	existing := []importSource{{first, items[0].file}}
+	items, err = collectImports(t.Context(), existing, []string{alias, other})
+	if err != nil || len(items) != 1 || items[0].path != other {
+		t.Fatalf("existing: %v %v", items, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := collectImports(ctx, existing, []string{other}); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
 	}
 }
 

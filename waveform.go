@@ -236,7 +236,7 @@ func (a *app) timeline() {
 				iconButton(iconDiscard, "移除", editable, false, func() { a.edit(false) })
 				iconButton(iconInvert, "反转短段", bound(a, func() bool {
 					_, ok := a.editSpan()
-					return !a.busy() && ok && a.position < duration
+					return !a.busy() && ok && a.ui.position.Get() < duration
 				}), false, a.invertAtPlayhead).Description("从游标起反转最多 0.2 秒，止于当前片段边界")
 			})
 			toolGroup(func() {
@@ -337,7 +337,7 @@ func (a *app) timeline() {
 
 func (a *app) timelineReadout(item *asset, duration int64) {
 	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-		ui.Text(bound(a, func() string { return clock(a.position) })).Style(s.FontFeatures("tnum"), s.FontSize(16), s.FontWeight(s.Bold))
+		ui.Text(func() string { return clock(a.ui.position.Get()) }).Style(s.FontFeatures("tnum"), s.FontSize(16), s.FontWeight(s.Bold))
 		if duration == 0 {
 			return
 		}
@@ -379,11 +379,11 @@ func (a *app) wave(item *asset, duration int64) {
 		ui.Animate(&ui.Transition{Animation: switchAnimation, Opacity: true, ExitDuration: closeDuration, ExitEase: ui.EaseIn}),
 	).
 		Role(ui.RoleSlider).Focusable().FocusRing(true).ReadOnly(bound(a, func() bool { return a.busy() || duration <= 0 })).Orientation(ui.Horizontal).
-		Range(0, float64(duration)/float64(timeline.Second), bound(a, func() float64 { return float64(a.position) / float64(timeline.Second) })).Step(.1).
+		Range(0, float64(duration)/float64(timeline.Second), func() float64 { return float64(a.ui.position.Get()) / float64(timeline.Second) }).Step(.1).
 		Label("音频波形和播放位置").
 		Description("点击定位，拖动建立选区，拖动选区内部移动，拖动两端调整范围。Escape 取消拖动或清除选区。横向滚动平移视图，左右方向键移动游标，Alt 加左右方向键调整当前片段起点，Alt+Shift 调整终点").
 		Value(bound(a, func() string {
-			value := clock(a.position)
+			value := clock(a.ui.position.Get())
 			if selected, ok := a.timelineSelection(item); ok {
 				value += " · 选区 " + clock(selected.Start) + " 至 " + clock(selected.End)
 			} else if i := clipAt(item.history.Clips, a.position); i < len(item.history.Clips) {
@@ -466,8 +466,11 @@ func (a *app) wave(item *asset, duration int64) {
 	e.OnShortcut(ui.Alt|ui.Shift, ui.KeyLeft, func() { a.nudgeCurrentBoundary(false, -boundaryNudge) })
 	e.OnShortcut(ui.Alt|ui.Shift, ui.KeyRight, func() { a.nudgeCurrentBoundary(false, boundaryNudge) })
 	e.Children(func() {
-		canvas = ui.Box().Key(item.path).Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
-			a.drawWave(p, r, item, a.detailLength(duration))
+		a.cachedWave(item, true, func(p *ui.Painter, r ui.Rect) {
+			a.drawWaveBase(p, r, item, a.detailLength(duration))
+		})
+		canvas = waveOverlay().Key(item.path).Draw(func(p *ui.Painter, r ui.Rect) {
+			a.drawWaveOverlay(p, r, item, a.detailLength(duration))
 		})
 		ui.Show(bound(a, func() bool { return (!item.info.Video || a.previewAudioOnly) && a.previewIssue != "" }), func() {
 			ui.Box().Key("audio-preview-feedback").Style(
@@ -480,9 +483,39 @@ func (a *app) wave(item *asset, duration int64) {
 	})
 	ui.Effect(func() {
 		a.ui.timelineRev.Get()
+		a.ui.position.Get()
+		a.ui.viewStart.Get()
 		if canvas.Valid() {
 			canvas.Repaint()
 		}
+	})
+}
+
+func waveOverlay() ui.Element {
+	return ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0))
+}
+
+// MyGo invalidates a cached layer when its child repaints.
+func (a *app) cachedWave(item *asset, detail bool, draw func(*ui.Painter, ui.Rect)) {
+	ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Cache().Children(func() {
+		canvas := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(draw)
+		var previous struct {
+			wave, history uint64
+			start, length int64
+		}
+		ui.Effect(func() {
+			a.ui.timelineRev.Get()
+			key := previous
+			key.wave = item.waveRevision
+			if detail {
+				key.start, key.length = a.ui.viewStart.Get(), a.ui.viewLength.Get()
+				key.history = item.history.Revision()
+			}
+			if key != previous {
+				previous = key
+				canvas.Repaint()
+			}
+		})
 	})
 }
 
@@ -727,7 +760,7 @@ func timeX(r ui.Rect, span timeline.Span, at int64) float32 {
 func selectionGripX(r ui.Rect, span, selection timeline.Span, start bool) float32 {
 	left, right := timeX(r, span, selection.Start), timeX(r, span, selection.End)
 	inset := float32(selectionGrip) / 2
-	if selection.Start >= span.Start && selection.End <= span.End && right-left < selectionGrip {
+	if selection.Start >= span.Start && selection.End <= span.End && min(right, r.X+r.W-inset)-max(left, r.X+inset) < selectionGrip {
 		left = max(r.X+inset, min(r.X+r.W-inset-selectionGrip, (left+right-selectionGrip)/2))
 		right = left + selectionGrip
 	}

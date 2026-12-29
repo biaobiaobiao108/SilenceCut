@@ -445,31 +445,108 @@ func (a *app) add(paths []string) {
 	if !a.validSettings() {
 		return
 	}
+	existing := make([]importSource, len(a.assets))
+	for i, item := range a.assets {
+		existing[i] = importSource{item.path, item.file}
+	}
+	paths = slices.Clone(paths)
+	ctx := a.begin("导入")
+	a.async(func() {
+		items, err := collectImports(ctx, existing, paths)
+		a.win.Update(func() {
+			if a.closing {
+				return
+			}
+			if ctx.Err() != nil {
+				a.end("已取消导入")
+				return
+			}
+			if err != nil {
+				a.end(err.Error())
+				return
+			}
+			a.end("")
+			a.addImports(items)
+		})
+	})
+}
+
+type importSource struct {
+	path string
+	file os.FileInfo
+}
+
+type fileID struct{ volume, index uint64 }
+
+func collectImports(ctx context.Context, existing []importSource, paths []string) ([]*asset, error) {
+	seen := make(map[string]bool, len(existing)+len(paths))
+	// Resolve file IDs only for matching metadata, avoiding a network open
+	// of every previously imported file when adding a single new source.
+	pending := make(map[sourceStamp][]importSource)
+	for _, src := range existing {
+		seen[src.path] = true
+		if src.file != nil {
+			stamp := stampOf(src.file)
+			pending[stamp] = append(pending[stamp], src)
+		}
+	}
+	ids := make(map[fileID]bool)
 	var items []*asset
 	for _, path := range paths {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		abs, err := filepath.Abs(path)
 		if err != nil {
-			a.status = err.Error()
+			return nil, err
+		}
+		if seen[abs] {
 			continue
 		}
+		seen[abs] = true
 		file, statErr := os.Stat(abs)
-		duplicate := func(item *asset) bool {
-			return item.path == abs || statErr == nil && item.file != nil && os.SameFile(file, item.file)
+		// Missing files remain visible as failed assets in the filter job.
+		if statErr == nil {
+			stamp := stampOf(file)
+			if group, found := pending[stamp]; found {
+				for _, src := range group {
+					if err := ctx.Err(); err != nil {
+						return nil, err
+					}
+					id, err := importFileID(src.path, src.file)
+					if err != nil {
+						if errors.Is(err, os.ErrNotExist) {
+							continue
+						}
+						return nil, err
+					}
+					ids[id] = true
+				}
+				pending[stamp] = nil
+				id, err := importFileID(abs, file)
+				if err != nil {
+					return nil, err
+				}
+				if ids[id] {
+					continue
+				}
+				ids[id] = true
+			} else {
+				pending[stamp] = []importSource{{abs, file}}
+			}
 		}
-		if slices.ContainsFunc(a.assets, duplicate) || slices.ContainsFunc(items, duplicate) {
-			continue
-		}
-		item := &asset{path: abs, name: filepath.Base(abs), file: file}
-		items = append(items, item)
-		if len(a.assets)+len(items) > maxProjectAssets {
-			a.status = fmt.Sprintf("项目最多包含 %d 个素材，请减少本次选择", maxProjectAssets)
-			return
+		items = append(items, &asset{path: abs, name: filepath.Base(abs), file: file})
+		if len(existing)+len(items) > maxProjectAssets {
+			return nil, fmt.Errorf("项目最多包含 %d 个素材，请减少本次选择", maxProjectAssets)
 		}
 	}
 	if len(items) == 0 {
-		a.status = "所选素材已在列表中"
-		return
+		return nil, errors.New("所选素材已在列表中")
 	}
+	return items, nil
+}
+
+func (a *app) addImports(items []*asset) {
 	a.assets = append(a.assets, items...)
 	a.assetsChanged()
 	a.markProject()

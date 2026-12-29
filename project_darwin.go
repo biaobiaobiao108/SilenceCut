@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"os"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -48,4 +49,9 @@ func tryFileLock(f *os.File) error {
 
 func lockContended(err error) bool {
 	return errors.Is(err, unix.EWOULDBLOCK)
+}
+
+func importFileID(_ string, file os.FileInfo) (fileID, error) {
+	stat := file.Sys().(*syscall.Stat_t)
+	return fileID{uint64(stat.Dev), stat.Ino}, nil
 }

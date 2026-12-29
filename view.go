@@ -322,6 +322,15 @@ func (a *app) library() {
 	})
 }
 
+// Preserve the take number and extension when similar names are truncated.
+func assetEllipsis(name string) string {
+	runes := []rune(name)
+	if len(runes) <= 8 {
+		return "…"
+	}
+	return "…" + string(runes[len(runes)-7:])
+}
+
 func (a *app) assetRow(item *asset) {
 	row := ui.Row().Style(
 		s.Height(52), s.Gap(8), s.Align(s.Center), s.Padding(0, 8), s.Radius(controlRadius), s.Cursor(s.CursorPointer),
@@ -329,7 +338,12 @@ func (a *app) assetRow(item *asset) {
 		s.Enter(s.Collapse(true), s.Opacity(0), s.Y(4), s.Scale(.99)),
 		s.Exit(s.Collapse(true), s.Opacity(0), s.Y(-3), s.Scale(.995)),
 		ui.Animate(layoutTransition()),
-	).Focusable().FocusRing(true).Label(item.name).Description(bound(a, func() string { return item.path })).
+	).Focusable().FocusRing(true).Label(item.name).Description(bound(a, func() string {
+		if detail := assetErrorText(item); detail != "" {
+			return item.path + "\n" + detail
+		}
+		return item.path
+	})).
 		OnClick(func() { a.selectAsset(item) }).
 		ContextMenu(a.assetMenu(item))
 	row.Style(s.Background(func() s.Color {
@@ -362,7 +376,7 @@ func (a *app) assetRow(item *asset) {
 		}).Style(s.Width(17), s.Height(17), s.NoShrink(true), s.TextColor(subtle)).
 			ContentTransition(ui.ContentTransition{Animation: switchAnimation})
 		ui.Column().Style(s.MinWidth(0), s.Grow(1), s.Gap(3)).Children(func() {
-			ui.Text(item.name).Style(s.SingleLine(true), s.Ellipsis("…"), s.FontSize(13), s.FontWeight(500))
+			ui.Text(item.name).Style(s.SingleLine(true), s.Ellipsis(assetEllipsis(item.name)), s.FontSize(13), s.FontWeight(500))
 			ui.DynamicOn(func() [2]string {
 				a.ui.rev.Get()
 				switch {
@@ -450,7 +464,7 @@ func (a *app) editor() {
 					glyph = iconVideo
 				}
 				ui.Icon(glyph).Style(s.Width(17), s.Height(17), s.TextColor(subtle), s.NoShrink(true))
-				ui.Text(item.name).Style(s.FontSize(18), s.FontWeight(600), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
+				ui.Text(item.name).Style(s.FontSize(18), s.FontWeight(600), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis(assetEllipsis(item.name)))
 				switch {
 				case item.offline && !item.pendingLoad:
 					textAction("重新定位…", bound(a, func() bool { return !a.busy() }), func() { a.relinkProjectSource(item) })
