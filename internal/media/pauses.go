@@ -111,10 +111,21 @@ func describePauseWindow(pcm []float32, pitch []float64, rate, stride, channels 
 	pitch = pitch[:samples/stride]
 	for ch := range channels {
 		var energy, peak float64
-		for i := ch; i < len(pcm); i += channels {
-			x := float64(pcm[i])
+		clear(pitch)
+		// Accumulate the downsampled series in the same pass as energy/peak;
+		// block counters avoid a division per sample.
+		block, inBlock := 0, 0
+		for i := range samples {
+			x := float64(pcm[i*channels+ch])
 			energy += x * x
 			peak = max(peak, math.Abs(x))
+			if block < len(pitch) {
+				pitch[block] += x
+			}
+			inBlock++
+			if inBlock == stride {
+				block, inBlock = block+1, 0
+			}
 		}
 		if energy <= 0 || math.IsNaN(energy) {
 			continue
@@ -125,19 +136,13 @@ func describePauseWindow(pcm []float32, pitch []float64, rate, stride, channels 
 		if level <= result.VoicedLevel || level < -95 {
 			continue
 		}
-		// Average adjacent samples so high-frequency turbulence does not dominate correlation.
-		var mean float64
-		for i := range pitch {
-			var sum float64
-			start := i*stride*channels + ch
-			for j := range stride {
-				sum += float64(pcm[start+j*channels])
-			}
-			pitch[i] = sum
-			mean += sum
-		}
 		if len(pitch) == 0 {
 			continue
+		}
+		// Average adjacent samples so high-frequency turbulence does not dominate correlation.
+		var mean float64
+		for _, sum := range pitch {
+			mean += sum
 		}
 		mean /= float64(len(pitch))
 		for i := range pitch {

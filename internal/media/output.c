@@ -17,7 +17,9 @@ struct CutOutput {
     AVCodecContext *audio, *video;
     AVStream *audio_stream, *video_stream;
     AVPacket *packet;
-    AVFrame *picture, *download;
+    AVFrame *picture, *download, *audio_frame;
+    uint8_t **resample_planes;
+    int resample_capacity;
     AVFilterGraph *gpu_scale;
     AVFilterContext *gpu_input, *gpu_output;
     const void *gpu_frames;
@@ -238,8 +240,12 @@ static int write_audio(CutOutput *out, int final) {
     for (;;) {
         int available = av_audio_fifo_size(out->fifo);
         if (!available || (!final && available < block)) return 0;
-        AVFrame *frame = av_frame_alloc();
-        if (!frame) return AVERROR(ENOMEM);
+        if (!out->audio_frame) {
+            out->audio_frame = av_frame_alloc();
+            if (!out->audio_frame) return AVERROR(ENOMEM);
+        }
+        AVFrame *frame = out->audio_frame;
+        av_frame_unref(frame);
         frame->format = a->sample_fmt;
         frame->sample_rate = a->sample_rate;
         frame->nb_samples = FFMIN(available, block);
@@ -252,7 +258,6 @@ static int write_audio(CutOutput *out, int final) {
         }
         if (err >= 0) err = encode(out, a, out->audio_stream, frame, NULL);
         out->audio_pts += frame->nb_samples;
-        av_frame_free(&frame);
         if (err < 0) return err;
     }
 }
@@ -261,10 +266,20 @@ static int resample_audio(CutOutput *out, const float *data, int samples) {
     AVCodecContext *a = out->audio;
     int capacity = swr_get_out_samples(out->resample, samples);
     if (capacity <= 0) return capacity;
-    uint8_t **planes = NULL;
-    int err = av_samples_alloc_array_and_samples(&planes, NULL, a->ch_layout.nb_channels,
-                                                 capacity, a->sample_fmt, 0);
-    if (err < 0) return err;
+    if (capacity > out->resample_capacity) {
+        uint8_t **planes = NULL;
+        int err = av_samples_alloc_array_and_samples(&planes, NULL, a->ch_layout.nb_channels,
+                                                     capacity, a->sample_fmt, 0);
+        if (err < 0) return err;
+        if (out->resample_planes) {
+            av_freep(&out->resample_planes[0]);
+            av_freep(&out->resample_planes);
+        }
+        out->resample_planes = planes;
+        out->resample_capacity = capacity;
+    }
+    uint8_t **planes = out->resample_planes;
+    int err = 0;
     const uint8_t *input[] = {(const uint8_t *)data};
     int count = swr_convert(out->resample, planes, capacity, data ? input : NULL, samples);
     if (count < 0) err = count;
@@ -272,8 +287,6 @@ static int resample_audio(CutOutput *out, const float *data, int samples) {
         err = av_audio_fifo_write(out->fifo, (void **)planes, count);
         if (err >= 0 && err != count) err = AVERROR(ENOMEM);
     }
-    av_freep(&planes[0]);
-    av_freep(&planes);
     return err < 0 ? err : count;
 }
 
@@ -467,6 +480,11 @@ void cut_discard(CutOutput *out) {
     av_audio_fifo_free(out->fifo);
     av_frame_free(&out->download);
     av_frame_free(&out->picture);
+    av_frame_free(&out->audio_frame);
+    if (out->resample_planes) {
+        av_freep(&out->resample_planes[0]);
+        av_freep(&out->resample_planes);
+    }
     av_packet_free(&out->packet);
     avcodec_free_context(&out->audio);
     avcodec_free_context(&out->video);

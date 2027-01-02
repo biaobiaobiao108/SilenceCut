@@ -136,7 +136,6 @@ func saveProjectFile(path string, doc projectDocument, publish func(string, stri
 	digest := sha256.New()
 	limit := &projectSizeWriter{remaining: maxProjectFileSize}
 	encoder := json.NewEncoder(io.MultiWriter(limit, f, digest))
-	encoder.SetIndent("", "  ")
 	err = encoder.Encode(doc)
 	if err == nil {
 		err = f.Sync()

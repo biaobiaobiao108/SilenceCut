@@ -20,7 +20,6 @@ import (
 )
 
 const (
-	analysisWorkers      = 4
 	analysisPreviewAfter = 30 * timeline.Second
 )
 
@@ -74,7 +73,9 @@ func (p *analysisProgress) publish(value float64) {
 }
 
 func parallelAudioChunks(info Info, limit int64, preview bool) []audioChunkSpec {
-	workers := min(analysisWorkers, runtime.GOMAXPROCS(0))
+	// Two chunks per core balance unequal seek/decode costs without capping
+	// larger machines at the worker count tuned on a small one.
+	workers := 2 * runtime.GOMAXPROCS(0)
 	windowSize := int64((info.Rate + 39) / 40)
 	if workers <= 1 || info.Duration < analysisParallelAfter || windowSize <= 0 {
 		return nil
@@ -207,7 +208,12 @@ func analyzeAudioParallel(ctx context.Context, first *C.CutInput, path string, t
 func analyzeAudioChunk(ctx context.Context, in *C.CutInput, info Info, spec audioChunkSpec, waveform bool, settings *timeline.Settings, progress *analysisProgress) audioChunkResult {
 	result := audioChunkResult{spec: spec}
 	if spec.start > 0 {
-		position := spec.start * timeline.Second / int64(info.Rate)
+		// Seek one alignment unit early: container timestamps can land up to
+		// a priming frame after the requested sample, and frames before
+		// spec.start are clipped by audioFrameWindow below.
+		windowSize := int64((info.Rate + 39) / 40)
+		seekFrom := max(0, spec.start-lcm(windowSize, timeline.PeakSamples))
+		position := seekFrom * timeline.Second / int64(info.Rate)
 		if C.cut_seek_audio(in, C.int64_t(position)) < 0 {
 			result.err = errors.New("音频分片定位失败")
 			return result

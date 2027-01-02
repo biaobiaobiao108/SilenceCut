@@ -718,6 +718,18 @@ func TestParallelAudioAnalysisHandlesEarlyAudioEnd(t *testing.T) {
 	}
 	if sequential.Info != parallel.Info || !reflect.DeepEqual(sequential.Peaks, parallel.Peaks) ||
 		!reflect.DeepEqual(sequential.PauseWindows, parallel.PauseWindows) {
+		for i := range sequential.Peaks {
+			if sequential.Peaks[i] != parallel.Peaks[i] {
+				t.Logf("peak[%d] seq=%v par=%v", i, sequential.Peaks[i], parallel.Peaks[i])
+				break
+			}
+		}
+		for i := range sequential.PauseWindows {
+			if sequential.PauseWindows[i] != parallel.PauseWindows[i] {
+				t.Logf("window[%d] seq=%+v par=%+v", i, sequential.PauseWindows[i], parallel.PauseWindows[i])
+				break
+			}
+		}
 		t.Fatalf("parallel result differs: peaks %d/%d, windows %d/%d",
 			len(sequential.Peaks), len(parallel.Peaks), len(sequential.PauseWindows), len(parallel.PauseWindows))
 	}

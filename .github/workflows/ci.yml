@@ -66,6 +66,7 @@ jobs:
           export CGO_CFLAGS="'-I$sdk/include'"
           export CGO_LDFLAGS="'-L$sdk/lib'"
           go test -tags mygo_nowebview ./...
+          go test -race -tags mygo_nowebview -run 'TestFilteredVideo|TestPlayback|TestAnalysisCache|TestAudioPreview' -count=5 -timeout 10m .
           go vet -tags mygo_nowebview ./...
 
   macos:
