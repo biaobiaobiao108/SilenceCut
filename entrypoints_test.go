@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -132,8 +133,15 @@ func TestCommandPaletteKeepsSizeWhileSearching(t *testing.T) {
 		}
 	}
 	capture("command-palette-initial.png")
+	// Dialog height derives from font metrics, which differ by subpixel
+	// amounts across runners between placeholder and typed text. A real
+	// size change (e.g. the no-results row growing the dialog) is a full
+	// text line, far above this tolerance.
+	sameSize := func(got ui.Rect) bool {
+		return math.Abs(float64(got.W-initial.W)) <= .1 && math.Abs(float64(got.H-initial.H)) <= .1
+	}
 	view.Type("导出")
-	if got := dialog(); got != initial {
+	if got := dialog(); !sameSize(got) {
 		t.Fatalf("search changed command palette size: before %+v, after %+v", initial, got)
 	}
 	capture("command-palette-match.png")
@@ -141,7 +149,7 @@ func TestCommandPaletteKeepsSizeWhileSearching(t *testing.T) {
 		t.Fatal("no-results row appeared while commands matched")
 	}
 	view.Type("zzzz")
-	if got := dialog(); got != initial {
+	if got := dialog(); !sameSize(got) {
 		t.Fatalf("empty search changed command palette size: before %+v, after %+v", initial, got)
 	}
 	capture("command-palette-empty.png")
